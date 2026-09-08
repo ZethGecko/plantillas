@@ -12,13 +12,14 @@ let fichaId = null;
 let etSeleccionada = null;
 let itemSeleccionado = null;
 let serieTimeout = null;
+let sugerenciaTimeout = null;
 let proveedoresCache = [];
 
 // ============================================================
 // Inicialización
 // ============================================================
 
-document.addEventListener('DOMContentLoaded', function () {
+function initFichaForm() {
     cargarETsFinalizadas();
     cargarResponsables();
     cargarProveedoresFT();
@@ -31,34 +32,60 @@ document.addEventListener('DOMContentLoaded', function () {
         modeloEl.addEventListener('blur', () => verificarPlantillaExistente(false));
         modeloEl.addEventListener('change', () => verificarPlantillaExistente(false));
     }
+}
 
-    // Pre-seleccionar ET si viene por query param
-    const params = new URLSearchParams(window.location.search);
-    const etIdParam = params.get('et_id');
-    if (etIdParam) {
-        setTimeout(() => {
-            document.getElementById('et-selector').value = etIdParam;
-            cargarItemsET();
-        }, 500);
-    }
-});
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initFichaForm);
+} else {
+    initFichaForm();
+}
 
 // ============================================================
 // Cargar ETs finalizadas
 // ============================================================
 
 function cargarETsFinalizadas() {
-    fetch('/api/especificaciones/finalizadas')
+    const sel = document.getElementById('et-selector');
+    if (!sel) return;
+
+    const params = new URLSearchParams(window.location.search);
+    const targetEtId = params.get('et_id') || sel.value;
+
+    fetch('/api/especificaciones/finalizadas?_t=' + Date.now())
         .then(r => r.json())
         .then(data => {
-            const sel = document.getElementById('et-selector');
-            sel.innerHTML = '<option value="">— Seleccione una ET finalizada —</option>';
+            sel.innerHTML = '<option value="">— Seleccione una Especificación Técnica —</option>';
+
+            if (!Array.isArray(data)) {
+                console.error('La respuesta de ETs no es una lista:', data);
+                return;
+            }
+
+            if (data.length === 0) {
+                const opt = document.createElement('option');
+                opt.value = '';
+                opt.textContent = '⚠️ No hay Especificaciones Técnicas registradas';
+                sel.appendChild(opt);
+                return;
+            }
+
             data.forEach(et => {
                 const opt = document.createElement('option');
-                opt.value = et.id;
-                opt.textContent = `${et.numero_pedido} — ${et.denominacion_adquisicion || 'Sin denominación'} (${et.total_items} ítems)`;
+                opt.value = String(et.id);
+                const numPedido = et.numero_pedido ? `Pedido N° ${et.numero_pedido}` : `ET #${et.id}`;
+                const denom = et.denominacion_adquisicion ? et.denominacion_adquisicion : 'Sin denominación';
+                const itemsCount = (et.total_items !== undefined && et.total_items !== null) ? et.total_items : 0;
+                opt.textContent = `${numPedido} — ${denom} (${itemsCount} ítems)`;
                 sel.appendChild(opt);
             });
+
+            if (targetEtId) {
+                sel.value = String(targetEtId);
+                cargarItemsET();
+            }
+        })
+        .catch(err => {
+            console.error('Error al cargar especificaciones técnicas:', err);
         });
 }
 
@@ -71,17 +98,28 @@ function cargarItemsET() {
         return;
     }
 
-    fetch(`/api/especificaciones/${etId}/items`)
+    fetch(`/api/especificaciones/${etId}/items?_t=` + Date.now())
         .then(r => r.json())
         .then(items => {
             itemSel.innerHTML = '<option value="">— Seleccione un ítem —</option>';
+            if (!Array.isArray(items) || items.length === 0) {
+                const opt = document.createElement('option');
+                opt.value = '';
+                opt.textContent = '⚠️ No hay ítems en esta ET';
+                itemSel.appendChild(opt);
+                return;
+            }
             items.forEach(item => {
                 const opt = document.createElement('option');
                 opt.value = item.id;
-                opt.textContent = `${item.tipo_bien_nombre}: ${item.descripcion} (Cant: ${item.cantidad})`;
+                const tipoNombre = item.tipo_bien_nombre ? item.tipo_bien_nombre : 'Bien';
+                opt.textContent = `${tipoNombre}: ${item.descripcion} (Cant: ${item.cantidad})`;
                 opt.dataset.item = JSON.stringify(item);
                 itemSel.appendChild(opt);
             });
+        })
+        .catch(err => {
+            console.error('Error al cargar ítems de la ET:', err);
         });
 }
 
@@ -233,7 +271,7 @@ function guardarProveedor() {
     };
 
     if (!body.ruc || !body.razon_social) {
-        alert('RUC y Razón Social son obligatorios');
+        showToast('RUC y Razón Social son obligatorios', 'warning');
         return;
     }
 
@@ -244,7 +282,7 @@ function guardarProveedor() {
     })
     .then(r => r.json().then(data => ({ status: r.status, data })))
     .then(({ status, data }) => {
-        if (status >= 400) { alert(data.error || 'Error al guardar proveedor'); return; }
+        if (status >= 400) { showToast(data.error || 'Error al guardar proveedor', 'error'); return; }
         cerrarModal('modal-proveedor');
         cargarProveedoresFT().then(() => {
             const sel = document.getElementById('ft-proveedor-id');
@@ -305,7 +343,7 @@ function guardarResponsable() {
     };
 
     if (!body.nombre) {
-        alert('El nombre es obligatorio');
+        showToast('El nombre es obligatorio', 'warning');
         return;
     }
 
@@ -445,7 +483,7 @@ function guardarFicha() {
     const itemId = document.getElementById('item-selector').value;
 
     if (!etId || !itemId) {
-        alert('Seleccione una Especificación Técnica y un ítem');
+        showToast('Seleccione una Especificación Técnica y un ítem', 'warning');
         return;
     }
 
@@ -495,13 +533,13 @@ function guardarFicha() {
     .then(r => r.json().then(data => ({ status: r.status, data })))
     .then(({ status, data }) => {
         if (status >= 400) {
-            alert(data.error || 'Error al guardar');
+            showToast(data.error || 'Error al guardar', 'error');
             return;
         }
-        alert(seriesVals.length > 1 ? `Se guardaron ${seriesVals.length} borradores de Ficha Técnica` : 'Ficha guardada como borrador');
+        showToast(seriesVals.length > 1 ? `Se guardaron ${seriesVals.length} borradores de Ficha Técnica` : 'Ficha guardada como borrador', 'success');
     })
     .catch(err => {
-        alert('Error de conexión al guardar');
+        showToast('Error de conexión al guardar', 'error');
     });
 }
 
@@ -521,12 +559,12 @@ function recopilarChecklist() {
 // Finalizar Ficha(s) Técnica(s)
 // ============================================================
 
-function finalizarFicha() {
+async function finalizarFicha() {
     const etId = document.getElementById('et-selector').value;
     const itemId = document.getElementById('item-selector').value;
 
     if (!etId || !itemId) {
-        alert('Seleccione una Especificación Técnica y un ítem');
+        showToast('Seleccione una Especificación Técnica y un ítem', 'warning');
         return;
     }
 
@@ -540,16 +578,21 @@ function finalizarFicha() {
     const modelo = document.getElementById('ft-modelo').value.trim();
 
     if (!marca || !modelo) {
-        alert('Debe ingresar la Marca y Modelo del bien recibido.');
+        showToast('Debe ingresar la Marca y Modelo del bien recibido', 'warning');
         return;
     }
 
     const cant = seriesVals.length;
     const confirmMsg = cant > 1 
-        ? `¿Finalizar las ${cant} Fichas Técnicas? Se asignarán números correlativos permanentes y no se podrán editar.`
-        : `¿Finalizar esta Ficha Técnica? Se asignará un número correlativo permanente y no se podrá editar.`;
+        ? `Se finalizarán ${cant} Fichas Técnicas. Se asignarán números correlativos permanentes.`
+        : 'Se finalizará esta Ficha Técnica y se asignará un número correlativo permanente.';
 
-    if (!confirm(confirmMsg)) return;
+    const ok = await showConfirm('Finalizar Ficha Técnica', confirmMsg, {
+        confirmText: 'Finalizar',
+        type: 'success',
+        icon: '🔒'
+    });
+    if (!ok) return;
 
     const provIdEl = document.getElementById('ft-proveedor-id');
     const checklistData = recopilarChecklist();
@@ -597,7 +640,7 @@ function finalizarFicha() {
     .then(r => r.json().then(data => ({ status: r.status, data })))
     .then(({ status, data }) => {
         if (status >= 400) {
-            alert('⚠️ ' + (data.error || 'Error al finalizar'));
+            showToast(data.error || 'Error al finalizar', 'error');
             if (btnFinalizar) {
                 btnFinalizar.disabled = false;
                 btnFinalizar.textContent = cant > 1 ? `🔒 Finalizar ${cant} Fichas Técnicas` : '🔒 Finalizar Ficha Técnica';
@@ -621,14 +664,14 @@ function finalizarFicha() {
         document.body.removeChild(downloadAnchor);
 
         let msgFinal = cant === 1 
-            ? `🎉 Ficha Técnica finalizada exitosamente.\nN° Correlativo: ${data.fichas[0].correlativo_formateado}\n\n📄 La descarga del documento Word (.docx) ha comenzado automáticamente.`
-            : `🎉 ¡${cant} Fichas Técnicas finalizadas exitosamente!\n\n📦 La descarga del archivo comprimido (.ZIP) con todas las Fichas Técnicas ha comenzado automáticamente.`;
+            ? `Ficha Técnica finalizada — N° ${data.fichas[0].correlativo_formateado}`
+            : `${cant} Fichas Técnicas finalizadas exitosamente`;
 
         if (data.et_finalizada) {
-            msgFinal += `\n\n✅ ¡Todos los ítems han sido completados! La Especificación Técnica ha cambiado automáticamente su estado a FINALIZADA.`;
+            msgFinal += '. ¡La ET ha sido marcada como FINALIZADA!';
         }
 
-        alert(msgFinal);
+        showToast(msgFinal, 'success', 6000);
 
         setTimeout(() => {
             if (cant === 1 && data.fichas && data.fichas.length > 0) {
@@ -643,7 +686,7 @@ function finalizarFicha() {
             btnFinalizar.disabled = false;
             btnFinalizar.textContent = cant > 1 ? `🔒 Finalizar ${cant} Fichas Técnicas` : '🔒 Finalizar Ficha Técnica';
         }
-        alert('Error de conexión al finalizar');
+        showToast('Error de conexión al finalizar', 'error');
     });
 }
 
@@ -678,51 +721,99 @@ function previsualizarCarta() {
 
 let webSearchController = null;
 
-function corregirModelo() {
+function debounceSugerirModelo() {
+    if (sugerenciaTimeout) clearTimeout(sugerenciaTimeout);
+    sugerenciaTimeout = setTimeout(() => {
+        autoSugerirModelo();
+    }, 400);
+}
+
+function autoSugerirModelo() {
     const marca = (document.getElementById('ft-marca').value || '').trim();
     const modelo = (document.getElementById('ft-modelo').value || '').trim();
 
     if (!marca && !modelo) {
-        alert('Ingrese la marca o el modelo para corregir');
+        ocultarSugerenciasModelo();
         return;
     }
+
+    if ((marca + modelo).length < 2) return;
 
     const dropdown = document.getElementById('sugerencias-modelo');
     if (!dropdown) return;
 
-    dropdown.innerHTML = '<div class="text-sm p-2">⏳ Buscando...</div>';
+    // Skeleton loading
+    dropdown.innerHTML = `
+        <div class="skeleton-row"><div class="skeleton-circle"></div><div style="flex:1"><div class="skeleton-line skeleton-line-long" style="margin-bottom:4px"></div><div class="skeleton-line skeleton-line-short"></div></div></div>
+        <div class="skeleton-row"><div class="skeleton-circle"></div><div style="flex:1"><div class="skeleton-line skeleton-line-long" style="margin-bottom:4px"></div><div class="skeleton-line skeleton-line-short"></div></div></div>`;
 
     const q = new URLSearchParams({ marca, modelo });
     fetch(`/api/catalogos/sugerir-modelo?${q.toString()}`)
         .then(r => r.json())
         .then(res => {
-            if (res.error) {
-                dropdown.innerHTML = '';
-                return;
-            }
+            if (res.error) { dropdown.innerHTML = ''; return; }
 
             const sugerencias = res.sugerencias || [];
-            if (sugerencias.length === 0) {
-                dropdown.innerHTML = '<div class="text-sm text-muted p-2">Sin sugerencias para "' + marca + ' ' + modelo + '"</div>';
-                return;
+            let html = '';
+
+            // Grupo: coincidencias verificadas
+            const verificadas = sugerencias.filter(s => s.verificado);
+            const noVerificadas = sugerencias.filter(s => !s.verificado);
+
+            if (verificadas.length > 0) {
+                html += '<div class="sugerencia-divider">Del catálogo verificado</div>';
+                verificadas.forEach(s => {
+                    html += _renderSugerencia(s, 'verified', '✓', 'Carga inmediata');
+                });
             }
 
-            let html = '';
-            sugerencias.forEach((s) => {
-                const marcaDisplay = (s.marca || '').replace(/"/g, '&quot;');
-                const modeloDisplay = (s.modelo || '').replace(/"/g, '&quot;');
-                const fuenteIcon = s.verificado ? '✅' : '🌐';
-                html += `<div class="sugerencia-item" onclick="seleccionarSugerencia('${marcaDisplay}', '${modeloDisplay}')">
-                    <span class="sugerencia-texto">${fuenteIcon} ${marcaDisplay} ${modeloDisplay}</span>
-                    <span class="sugerencia-badge">${s.verificado ? 'Verificado' : 'Web'}</span>
-                </div>`;
-            });
+            if (noVerificadas.length > 0) {
+                html += '<div class="sugerencia-divider">Registrados previamente</div>';
+                noVerificadas.forEach(s => {
+                    html += _renderSugerencia(s, 'web', '☁', 'Datos de búsqueda web');
+                });
+            }
+
+            // Opción: registrar como nuevo
+            const searchTerm = (marca + ' ' + modelo).trim();
+            html += `<div class="sugerencia-item sugerencia-item-new" onclick="registrarNuevoModelo()">
+                <div class="sugerencia-icon sugerencia-icon-new">+</div>
+                <div class="sugerencia-info">
+                    <div class="sugerencia-titulo">Registrar "${searchTerm}" como nuevo</div>
+                    <div class="sugerencia-sub">⏱ Buscará especificaciones en la web (5-15s)</div>
+                </div>
+            </div>`;
+
             dropdown.innerHTML = html;
         })
-        .catch(err => {
-            dropdown.innerHTML = '';
-        });
+        .catch(err => { dropdown.innerHTML = ''; });
 }
+
+function _renderSugerencia(s, tipo, icon, subtexto) {
+    const m = (s.marca || '').replace(/"/g, '&quot;');
+    const mo = (s.modelo || '').replace(/"/g, '&quot;');
+    return `<div class="sugerencia-item" onclick="seleccionarSugerencia('${m}', '${mo}')">
+        <div class="sugerencia-icon sugerencia-icon-${tipo}">${icon}</div>
+        <div class="sugerencia-info">
+            <div class="sugerencia-titulo">${m} ${mo}</div>
+            <div class="sugerencia-sub">${subtexto}</div>
+        </div>
+    </div>`;
+}
+
+function registrarNuevoModelo() {
+    ocultarSugerenciasModelo();
+    verificarPlantillaExistente(true);
+}
+
+document.addEventListener('click', function(e) {
+    const dropdown = document.getElementById('sugerencias-modelo');
+    const inputModelo = document.getElementById('ft-modelo');
+    const inputMarca = document.getElementById('ft-marca');
+    if (dropdown && !dropdown.contains(e.target) && e.target !== inputModelo && e.target !== inputMarca) {
+        ocultarSugerenciasModelo();
+    }
+});
 
 function ocultarSugerenciasModelo() {
     const dropdown = document.getElementById('sugerencias-modelo');
@@ -733,30 +824,25 @@ function seleccionarSugerencia(marca, modelo) {
     document.getElementById('ft-marca').value = marca;
     document.getElementById('ft-modelo').value = modelo;
     ocultarSugerenciasModelo();
+    // Auto-cargar características desde el catálogo
+    verificarPlantillaExistente(false);
 }
 
 // ============================================================
-// Panel derecho: Especificaciones de la web (Firecrawl)
+// Búsqueda de Especificaciones en la Web (Firecrawl / Scraper)
 // ============================================================
-
-let webSpecsCache = [];
 
 function buscarCaracteristicasWeb() {
     const marca = (document.getElementById('ft-marca').value || '').trim();
     const modelo = (document.getElementById('ft-modelo').value || '').trim();
-    const panel = document.getElementById('ft-caracteristicas-web');
-    if (!panel) return;
 
     if (!marca && !modelo) {
-        panel.innerHTML = '<p class="form-error">Ingrese la marca y/o modelo para buscar en la web.</p>';
+        showToast('Ingrese la marca y/o modelo para buscar en la web.', 'warning');
         return;
     }
 
-    panel.innerHTML = `<div class="loading-indicator">
-        <p class="text-sm">⏳ Buscando especificaciones en la web…</p>
-        <button type="button" class="btn btn-sm btn-secondary" onclick="cancelarBusquedaWeb()">✕ Cancelar</button>
-    </div>`;
-
+    showToast('⏳ Buscando especificaciones en la web...', 'info');
+    
     webSearchController = new AbortController();
 
     const q = new URLSearchParams({ marca, modelo });
@@ -769,42 +855,29 @@ function buscarCaracteristicasWeb() {
         })
         .then(res => {
             if (res.error) {
-                panel.innerHTML = `<p class="form-error">${res.error}</p>`;
+                showToast(res.error, 'error');
                 return;
             }
             const specs = res.caracteristicas || [];
-            webSpecsCache = specs;
 
             if (specs.length === 0) {
-                panel.innerHTML = `<p class="text-muted text-sm mt-2">No se encontraron especificaciones en la web para este modelo.</p>
-                    ${esFirecrawl ? '' : '<p class="text-sm mt-2">💡 Configura FIRECRAWL_API_KEY en .env para obtener specs reales del fabricante.</p>'}`;
+                showToast('No se encontraron especificaciones en la web para este modelo.', 'info');
                 return;
             }
 
-            let html = '';
-            html += `<button type="button" class="btn btn-sm btn-success mb-2" onclick="copiarTodasWeb()">➕ Copiar todas al panel izquierdo</button>`;
-            html += '<div class="char-web-list">';
-            specs.forEach((c, idx) => {
-                const nombre = (c.nombre || '').replace(/"/g, '&quot;');
-                const valor = (c.valor || '').replace(/"/g, '&quot;');
-                html += `
-                    <div class="char-web-row">
-                        <div class="char-web-info">
-                            <span class="char-name">${nombre}:</span>
-                            <span class="char-value">${valor}</span>
-                        </div>
-                        <button type="button" class="btn btn-sm btn-secondary" onclick="copiarWeb(${idx})" title="Copiar al panel izquierdo">➕</button>
-                    </div>`;
+            renderCaracteristicasEditables(specs, {
+                origen: res.fuente || 'WEB',
+                verificado: res.verificado || false,
+                mensaje: res.verificado ? 'Cargado del catálogo oficial verificado' : 'Sugerido desde la web — verificar contra el bien físico'
             });
-            html += '</div>';
-            panel.innerHTML = html;
+            showToast(`Se cargaron ${specs.length} especificaciones.`, 'success');
         })
         .catch(err => {
             if (err.name === 'AbortError') {
-                panel.innerHTML = '<p class="text-muted text-sm">Búsqueda cancelada.</p>';
+                showToast('Búsqueda cancelada.', 'info');
                 return;
             }
-            panel.innerHTML = '<p class="form-error">No se pudo consultar la web. Verifique conexión e inicio de sesión, o revise la consola del servidor.</p>';
+            showToast('No se pudo consultar la web. Verifique conexión.', 'error');
         });
 }
 
@@ -815,17 +888,140 @@ function cancelarBusquedaWeb() {
     }
 }
 
-function copiarWeb(idx) {
-    const c = webSpecsCache[idx];
-    if (c) agregarFilaCaracteristica(c.nombre || '', c.valor || '');
+// ============================================================
+// Normalización y Léxico para Municipio (Institucional)
+// ============================================================
+
+const DICCIONARIO_NORMALIZACION = {
+    'procesador': 'Procesador',
+    'tipo de procesador': 'Procesador',
+    'cpu': 'Procesador',
+    'memoria ram': 'Memoria RAM',
+    'ram': 'Memoria RAM',
+    'memoria': 'Memoria RAM',
+    'almacenamiento': 'Almacenamiento',
+    'capacidad de almacenamiento': 'Almacenamiento',
+    'disco': 'Almacenamiento',
+    'disco duro': 'Almacenamiento',
+    'ssd': 'Almacenamiento',
+    'pantalla': 'Pantalla',
+    'tamaño de pantalla': 'Pantalla',
+    'resolución': 'Resolución de Pantalla',
+    'resolucion': 'Resolución de Pantalla',
+    'resolución de pantalla': 'Resolución de Pantalla',
+    'tarjeta gráfica': 'Tarjeta Gráfica',
+    'tarjeta grafica': 'Tarjeta Gráfica',
+    'tarjeta de video': 'Tarjeta Gráfica',
+    'gráficos': 'Tarjeta Gráfica',
+    'sistema operativo': 'Sistema Operativo',
+    'conectividad': 'Conectividad',
+    'batería': 'Batería',
+    'bateria': 'Batería',
+    'peso': 'Peso',
+    'dimensiones': 'Dimensiones',
+    'puertos': 'Puertos',
+    'garantía': 'Garantía',
+    'garantia': 'Garantía',
+    'tecnología': 'Tecnología de Impresión',
+    'tecnologia': 'Tecnología de Impresión',
+    'velocidad': 'Velocidad de Impresión',
+    'categoría': 'Categoría de Cable',
+    'categoria': 'Categoría de Cable',
+    'calibre': 'Calibre del Conductor',
+    'frecuencia': 'Frecuencia de Trabajo',
+    'cubierta': 'Cubierta Exterior',
+    'normas': 'Normas Técnicas'
+};
+
+const ORDEN_CARACTERISTICAS = {
+    'laptop': ['Procesador', 'Memoria RAM', 'Almacenamiento', 'Pantalla', 'Tarjeta Gráfica', 'Sistema Operativo', 'Conectividad', 'Batería', 'Peso'],
+    'computadora': ['Procesador', 'Memoria RAM', 'Almacenamiento', 'Tarjeta Gráfica', 'Sistema Operativo', 'Conectividad', 'Puertos'],
+    'impresora': ['Tecnología de Impresión', 'Resolución de Impresión', 'Velocidad de Impresión', 'Conectividad', 'Capacidad', 'Garantía'],
+    'monitor': ['Pantalla', 'Resolución de Pantalla', 'Frecuencia', 'Puertos', 'Garantía'],
+    'cable': ['Categoría de Cable', 'Calibre del Conductor', 'Frecuencia de Trabajo', 'Velocidad', 'Cubierta Exterior', 'Normas Técnicas'],
+    '_default': ['Tipo', 'Modelo', 'Procesador', 'Memoria RAM', 'Almacenamiento', 'Conectividad', 'Garantía']
+};
+
+function _detectarTipoProducto(marca, modelo, descripcion) {
+    const texto = ((marca || '') + ' ' + (modelo || '') + ' ' + (descripcion || '')).toLowerCase();
+    if (/laptop|notebook|thinkpad|ideapad|pavilion/.test(texto)) return 'laptop';
+    if (/pc|desktop|computador|vission/.test(texto)) return 'computadora';
+    if (/impresora|printer|ecotank|l\d{4,5}|multifuncional/.test(texto)) return 'impresora';
+    if (/monitor|pantalla|display/.test(texto)) return 'monitor';
+    if (/cable|utp|cat\s*\d|fibra/.test(texto)) return 'cable';
+    return '_default';
 }
 
-function copiarTodasWeb() {
-    webSpecsCache.forEach(c => agregarFilaCaracteristica(c.nombre || '', c.valor || ''));
+function _filtrarYNormalizarCaracteristicas(chars) {
+    if (!chars || !Array.isArray(chars)) return [];
+
+    const DISCARD_WORDS = [
+        'crítica', 'critica', 'aspecto', 'común', 'comun', 'reseña', 'review',
+        'opinión', 'opinion', 'desventaja', 'ventaja', 'pros', 'cons',
+        'cookie', 'privacidad', 'http', 'www', 'enlace', 'borde grueso'
+    ];
+
+    const normalizadas = [];
+    const vistas = new Set();
+
+    chars.forEach(c => {
+        let nombre = (c.nombre || '').trim();
+        let valor = (c.valor || c.valor_sugerido || '').trim();
+
+        if (!nombre || !valor) return;
+
+        // Descartar si el nombre es una oración o contiene palabras de opinión
+        const nombreLower = nombre.toLowerCase();
+        const valorLower = valor.toLowerCase();
+
+        if (nombre.length > 40 || nombre.split(' ').length > 4 || valor.length > 150) return;
+
+        const tieneDescarte = DISCARD_WORDS.some(w => nombreLower.includes(w) || valorLower.includes(w));
+        if (tieneDescarte) return;
+
+        // Normalizar nombre a estándar municipal
+        let nombreNormalizado = nombre;
+        for (const [clave, estandar] of Object.entries(DICCIONARIO_NORMALIZACION)) {
+            if (nombreLower === clave || nombreLower.startsWith(clave + ' ')) {
+                nombreNormalizado = estandar;
+                break;
+            }
+        }
+
+        // Evitar duplicados del mismo concepto
+        const keyDedup = nombreNormalizado.toLowerCase();
+        if (vistas.has(keyDedup)) return;
+        vistas.add(keyDedup);
+
+        normalizadas.push({
+            nombre: nombreNormalizado,
+            valor: valor
+        });
+    });
+
+    // Ordenar según el tipo de producto
+    const marca = (document.getElementById('ft-marca')?.value || '').trim();
+    const modelo = (document.getElementById('ft-modelo')?.value || '').trim();
+    const desc = itemSeleccionado ? (itemSeleccionado.descripcion || '') : '';
+    const tipo = _detectarTipoProducto(marca, modelo, desc);
+    const orden = ORDEN_CARACTERISTICAS[tipo] || ORDEN_CARACTERISTICAS['_default'];
+    const ordenMap = {};
+    orden.forEach((k, idx) => { ordenMap[k.toLowerCase()] = idx; });
+
+    normalizadas.sort((a, b) => {
+        const na = a.nombre.toLowerCase();
+        const nb = b.nombre.toLowerCase();
+        const ia = ordenMap[na] !== undefined ? ordenMap[na] : 999;
+        const ib = ordenMap[nb] !== undefined ? ordenMap[nb] : 999;
+        return ia - ib;
+    });
+
+    // Limitar a 8 características clave para mantener concisa la Ficha Técnica
+    return normalizadas.slice(0, 8);
 }
 
 // ============================================================
-// Características editables en FT
+// Renderizado de Características Editables (Filas Cómodas)
 // ============================================================
 
 function renderCaracteristicasEditables(chars, origenInfo) {
@@ -834,63 +1030,37 @@ function renderCaracteristicasEditables(chars, origenInfo) {
 
     let badgeHtml = '';
     if (origenInfo) {
-        if (origenInfo.origen === 'DATABASE' && origenInfo.verificado) {
-            badgeHtml = `<div class="alert alert-success mb-2">✅ ${origenInfo.mensaje}</div>`;
+        if (origenInfo.verificado) {
+            badgeHtml = `<div class="alert alert-success mb-2" style="padding:6px 12px;font-size:0.82rem;">✅ ${origenInfo.mensaje}</div>`;
         } else if (origenInfo.origen === 'WEB') {
-            badgeHtml = `<div class="alert alert-warning mb-2">🌐 ${origenInfo.mensaje}</div>`;
-        } else {
-            badgeHtml = `<div class="alert alert-info mb-2">ℹ️ ${origenInfo.mensaje}</div>`;
+            badgeHtml = `<div class="alert alert-warning mb-2" style="padding:6px 12px;font-size:0.82rem;">🌐 ${origenInfo.mensaje}</div>`;
         }
     }
 
-    if (!chars || chars.length === 0) {
+    const validChars = _filtrarYNormalizarCaracteristicas(chars);
+
+    if (!validChars || validChars.length === 0) {
         container.innerHTML = badgeHtml + `
-            <p class="text-muted text-sm">No hay características asociadas.
-            Use "➕ Agregar característica" o 🔍 para buscar en la web.</p>`;
+            <p class="text-muted text-sm">No hay características asociadas. Use "➕ Agregar característica" o "🔍 Buscar en web".</p>`;
         return;
     }
 
-    const isFromWeb = origenInfo && origenInfo.origen === 'WEB';
+    let html = badgeHtml + '<div class="char-edit-grid" id="char-edit-grid">';
+    validChars.forEach((c, idx) => {
+        const nombre = (c.nombre || '').replace(/"/g, '&quot;');
+        const valor = (c.valor || '').replace(/"/g, '&quot;');
+        html += `
+            <div class="char-edit-row" id="char-row-${idx}">
+                <input type="text" class="form-control char-edit-nombre" value="${nombre}" placeholder="Característica (ej: Procesador)">
+                <input type="text" class="form-control char-edit-valor" value="${valor}" placeholder="Especificación / Detalle">
+                <button type="button" class="btn-remove-char" onclick="this.closest('.char-edit-row').remove()" title="Eliminar característica">✕</button>
+            </div>`;
+    });
+    html += '</div>';
 
-    if (isFromWeb) {
-        let html = badgeHtml + '<div class="char-edit-grid">';
-        chars.forEach((c, idx) => {
-            const nombre = c.nombre || '';
-            const valor = c.valor || c.valor_sugerido || '';
-            html += `
-                <div class="char-edit-row char-edit-row-web" id="char-row-${idx}">
-                    <div class="char-edit-content">
-                        <span class="char-name-display">${nombre}: ${valor}</span>
-                    </div>
-                    <div class="char-edit-actions">
-                        <button type="button" class="btn btn-sm btn-success" onclick="aprobarCaracteristicaFT(${idx}, '${nombre.replace(/'/g, "\\'")}', '${valor.replace(/'/g, "\\'")}')" title="Aprobar">✓</button>
-                        <button type="button" class="btn btn-sm btn-danger" onclick="quitarCaracteristicaFT(${idx})" title="Eliminar">✖</button>
-                    </div>
-                </div>`;
-        });
-        html += '</div>';
-        container.innerHTML = html;
-    } else {
-        let html = badgeHtml + '<div class="char-edit-grid">';
-        chars.forEach((c, idx) => {
-            const nombre = c.nombre || '';
-            const valor = c.valor || c.valor_sugerido || '';
-            html += `
-                <div class="char-edit-row char-edit-row-et" id="char-row-${idx}">
-                    <input type="text" class="form-control char-edit-nombre"
-                           value="${nombre.replace(/"/g, '&quot;')}" placeholder="Nombre">
-                    <input type="text" class="form-control char-edit-valor"
-                           value="${valor.replace(/"/g, '&quot;')}" placeholder="Valor">
-                    <div class="char-edit-actions">
-                        <button type="button" class="btn btn-sm btn-success" onclick="aprobarCaracteristicaFT(${idx}, '${nombre.replace(/'/g, "\\'")}', '${valor.replace(/'/g, "\\'")}')" title="Aprobar">✓</button>
-                        <button type="button" class="btn btn-sm btn-danger" onclick="quitarCaracteristicaFT(${idx})" title="Eliminar">✖</button>
-                    </div>
-                </div>`;
-        });
-        html += '</div>';
-        container.innerHTML = html;
-    }
+    container.innerHTML = html;
 }
+
 function agregarCaracteristicaFT() {
     agregarFilaCaracteristica('', '');
 }
@@ -903,6 +1073,7 @@ function agregarFilaCaracteristica(nombre = '', valor = '') {
     if (!grid) {
         grid = document.createElement('div');
         grid.className = 'char-edit-grid';
+        grid.id = 'char-edit-grid';
         container.innerHTML = '';
         container.appendChild(grid);
     }
@@ -911,17 +1082,15 @@ function agregarFilaCaracteristica(nombre = '', valor = '') {
     const row = document.createElement('div');
     row.className = 'char-edit-row';
     row.id = `char-row-${idx}`;
+    const n = nombre.replace(/"/g, '&quot;');
+    const v = valor.replace(/"/g, '&quot;');
     row.innerHTML = `
-        <input type="text" class="form-control char-edit-nombre"
-               value="${nombre.replace(/"/g, '&quot;')}" placeholder="Nombre (ej: Procesador)">
-        <input type="text" class="form-control char-edit-valor"
-               value="${valor.replace(/"/g, '&quot;')}" placeholder="Valor verificado">
-        <div class="char-edit-actions">
-            <button type="button" class="btn btn-sm btn-success" onclick="aprobarCaracteristicaFTManual(this)" title="Aprobar">✓</button>
-            <button type="button" class="btn btn-sm btn-danger" onclick="this.closest('.char-edit-row').remove()" title="Quitar">✖</button>
-        </div>`;
+        <input type="text" class="form-control char-edit-nombre" value="${n}" placeholder="Característica (ej: Procesador)">
+        <input type="text" class="form-control char-edit-valor" value="${v}" placeholder="Especificación / Detalle">
+        <button type="button" class="btn-remove-char" onclick="this.closest('.char-edit-row').remove()" title="Eliminar característica">✕</button>
+    `;
     grid.appendChild(row);
-    row.querySelector('.char-edit-nombre').focus();
+    if (!nombre) row.querySelector('.char-edit-nombre').focus();
 }
 
 function quitarCaracteristicaFT(idx) {
@@ -929,48 +1098,18 @@ function quitarCaracteristicaFT(idx) {
     if (row) row.remove();
 }
 
-function aprobarCaracteristicaFT(idx, nombre, valor) {
-    const row = document.getElementById(`char-row-${idx}`);
-    if (row) {
-        row.classList.remove('char-edit-row-web');
-        row.classList.add('char-edit-row-aprobada');
-        const actions = row.querySelector('.char-edit-actions');
-        if (actions) {
-            actions.innerHTML = '<span style="color:green;font-size:0.8rem;">✓ Aprobado</span>';
-        }
-    }
-}
-
-function aprobarCaracteristicaFTManual(btn) {
-    const row = btn.closest('.char-edit-row');
-    if (row) {
-        row.classList.add('char-edit-row-aprobada');
-        const actions = row.querySelector('.char-edit-actions');
-        if (actions) {
-            actions.innerHTML = '<span style="color:green;font-size:0.8rem;">✓ Aprobado</span>';
-        }
-    }
-}
-
-function quitarMarcadas() {
-    const checkboxes = Array.from(document.querySelectorAll('.char-checkbox:checked'));
-    checkboxes.forEach(cb => {
-        const idx = parseInt(cb.id.replace('char-check-', ''));
-        const row = document.getElementById(`char-row-${idx}`);
-        if (row) row.remove();
-    });
-}
-
-function agregarCaracteristicaFT() {
-    agregarFilaCaracteristica('', '');
-}
+// ============================================================
+// Recopilar características desde las filas para el backend
+// ============================================================
 
 function recopilarCaracteristicasFT() {
     const rows = document.querySelectorAll('.char-edit-row');
     const chars = [];
     rows.forEach(row => {
-        const nombre = row.querySelector('.char-edit-nombre').value.trim();
-        const valor = row.querySelector('.char-edit-valor').value.trim();
+        const nombreInput = row.querySelector('.char-edit-nombre');
+        const valorInput = row.querySelector('.char-edit-valor');
+        const nombre = nombreInput ? nombreInput.value.trim() : '';
+        const valor = valorInput ? valorInput.value.trim() : '';
         if (nombre) {
             chars.push({ nombre, valor });
         }
@@ -978,23 +1117,24 @@ function recopilarCaracteristicasFT() {
     return chars;
 }
 
-function guardarComoPlantilla() {
+async function guardarComoPlantilla() {
     const marca = (document.getElementById('ft-marca').value || '').trim();
     const modelo = (document.getElementById('ft-modelo').value || '').trim();
     const chars = recopilarCaracteristicasFT();
 
     if (!marca || !modelo) {
-        alert('Ingrese marca y modelo antes de guardar como plantilla');
+        showToast('Ingrese marca y modelo antes de guardar como plantilla', 'warning');
         return;
     }
     if (chars.length === 0) {
-        alert('Agregue al menos una característica antes de guardar como plantilla');
+        showToast('Agregue al menos una característica antes de guardar como plantilla', 'warning');
         return;
     }
 
-    if (!confirm(`¿Guardar ${chars.length} características como plantilla para "${marca} ${modelo}"?\n\nEsta plantilla se sugerirá automáticamente en futuras fichas con el mismo modelo.`)) {
-        return;
-    }
+    const saveOk = await showConfirm('Guardar Plantilla', `¿Guardar ${chars.length} características como plantilla para "${marca} ${modelo}"? Esta plantilla se sugerirá automáticamente en futuras fichas.`, {
+        confirmText: 'Guardar', type: 'info', icon: '💾'
+    });
+    if (!saveOk) return;
 
     fetch('/api/plantillas-caracteristicas', {
         method: 'POST',
@@ -1004,13 +1144,13 @@ function guardarComoPlantilla() {
     .then(r => r.json().then(data => ({ status: r.status, data })))
     .then(({ status, data }) => {
         if (status >= 400) {
-            alert(data.error || 'Error al guardar plantilla');
+            showToast(data.error || 'Error al guardar plantilla', 'error');
             return;
         }
-        alert(`✅ Plantilla guardada para ${marca} ${modelo}.\nSe sugerirá automáticamente en próximas fichas.`);
+        showToast(`Plantilla guardada para ${marca} ${modelo}`, 'success');
     })
     .catch(err => {
-        alert('Error de conexión al guardar plantilla');
+        showToast('Error de conexión al guardar plantilla', 'error');
     });
 }
 
@@ -1024,13 +1164,13 @@ function verificarPlantillaExistente(forzarNotificacion = false) {
         .then(r => r.json())
         .then(res => {
             if (res && res.caracteristicas && res.caracteristicas.length > 0) {
-                renderCaracteristicasEditables(res.caracteristicas, {
+                renderCaracteristicasComoChips(res.caracteristicas, {
                     origen: res.origen,
                     verificado: res.verificado,
                     mensaje: res.mensaje
                 });
             } else if (forzarNotificacion) {
-                alert('No se encontraron especificaciones automáticas para este modelo. Puede ingresarlas manualmente o agregarlas.');
+                showToast('No se encontraron especificaciones automáticas para este modelo', 'info');
             }
         })
 }

@@ -27,7 +27,7 @@
                 <div class="form-group">
                     <label class="form-label">Especificación Técnica <span class="req">*</span></label>
                     <select id="et-selector" class="form-control" onchange="cargarItemsET()">
-                        <option value="">— Seleccione una ET finalizada —</option>
+                        <option value="">— Seleccione una Especificación Técnica —</option>
                     </select>
                 </div>
                 <div class="form-group">
@@ -81,18 +81,14 @@
                 <div class="form-group">
                     <label class="form-label">Marca <span class="req">*</span></label>
                     <input type="text" id="ft-marca" class="form-control"
-                           placeholder="Ej: ADVANCE">
+                           placeholder="Ej: ADVANCE"
+                           oninput="debounceSugerirModelo()">
                 </div>
                 <div class="form-group" style="position: relative;">
                     <label class="form-label">Modelo <span class="req">*</span></label>
-                    <div class="gap-row">
-                        <input type="text" id="ft-modelo" class="form-control flex-1"
-                               placeholder="Ej: VISSION VM1470"
-                               oninput="ocultarSugerenciasModelo()">
-                        <button type="button" class="btn btn-secondary btn-sm" onclick="corregirModelo()" title="Corregir el nombre del modelo">
-                            ✏️ Corregir
-                        </button>
-                    </div>
+                    <input type="text" id="ft-modelo" class="form-control"
+                           placeholder="Ej: VISSION VM1470"
+                           oninput="debounceSugerirModelo()">
                     <div id="sugerencias-modelo" class="sugerencias-dropdown"></div>
                 </div>
                 <div class="form-group">
@@ -193,40 +189,22 @@
         <div class="card-body">
             <div class="alert alert-info">
                 ℹ️ Las características de la <strong>Especificación Técnica</strong> aparecen a continuación. Use <strong>✖</strong> para eliminar un campo si es necesario.
-                Para agregar specs desde la web, use el botón <strong>✏️ Corregir</strong> del campo Modelo.
+                Use <strong>🔍 Buscar en web</strong> para agregar especificaciones del fabricante.
             </div>
 
-            <div class="ficha-dual">
-                <!-- Panel izquierdo: edición manual -->
-                <div class="panel">
-                    <div class="panel-header">
-                        <h4>📝 Características del bien recibido</h4>
-                    </div>
-                    <div id="ft-caracteristicas-list">
-                        <p class="text-muted text-sm">Seleccione un ítem para cargar las características.</p>
-                    </div>
-                    <div style="margin-top:0.75rem; display:flex; gap:0.5rem; flex-wrap:wrap;">
-                        <button type="button" class="btn btn-sm btn-secondary" onclick="agregarCaracteristicaFT()">
-                            ➕ Agregar característica
-                        </button>
-                        <button type="button" class="btn btn-sm btn-success" onclick="guardarComoPlantilla()">
-                            💾 Guardar como plantilla
-                        </button>
-                    </div>
-                </div>
-
-                <!-- Panel derecho: web (Firecrawl) -->
-                <div class="panel">
-                    <div class="panel-header">
-                        <h4>🌐 Especificaciones de la web (Firecrawl)</h4>
-                        <button type="button" class="btn btn-sm btn-secondary" onclick="buscarCaracteristicasWeb()" title="Buscar en la web">
-                            🔍 Buscar en web
-                        </button>
-                    </div>
-                    <div id="ft-caracteristicas-web">
-                        <p class="text-muted text-sm">Ingrese marca y modelo y presione 🔍 para listar las especificaciones desde la web.</p>
-                    </div>
-                </div>
+            <div id="ft-caracteristicas-list">
+                <p class="text-muted text-sm">Seleccione un ítem para cargar las características.</p>
+            </div>
+            <div style="margin-top:0.75rem; display:flex; gap:0.5rem; flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-secondary" onclick="agregarCaracteristicaFT()">
+                    ➕ Agregar característica
+                </button>
+                <button type="button" class="btn btn-sm btn-secondary" onclick="buscarCaracteristicasWeb()">
+                    🔍 Buscar en web
+                </button>
+                <button type="button" class="btn btn-sm btn-success" onclick="guardarComoPlantilla()">
+                    💾 Guardar como plantilla
+                </button>
             </div>
         </div>
     </div>
@@ -355,5 +333,10 @@
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/util.js') }}"></script>
-<script src="{{ url_for('static', filename='js/ficha.js') }}"></script>
+<script src="{{ url_for('static', filename='js/ficha.js') }}?v={{ range(1, 100000) | random }}"></script>
+<script>
+    if (typeof cargarETsFinalizadas === 'function') {
+        cargarETsFinalizadas();
+    }
+</script>
 {% endblock %}

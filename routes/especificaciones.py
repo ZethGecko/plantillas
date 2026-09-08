@@ -41,12 +41,14 @@ def pagina_lista():
                p.razon_social AS proveedor_nombre,
                u.nombre_completo AS creado_por_nombre,
                (SELECT COUNT(*) FROM items_especificacion ie
-                WHERE ie.especificacion_id = et.id) AS total_items
+                WHERE ie.especificacion_id = et.id) AS total_items,
+               (SELECT COALESCE(SUM(ie2.cantidad), 0) FROM items_especificacion ie2 WHERE ie2.especificacion_id = et.id) AS total_requerido,
+               (SELECT COUNT(*) FROM fichas_tecnicas ft WHERE ft.especificacion_id = et.id AND ft.estado = 'FINALIZADA') AS fichas_finalizadas
         FROM especificaciones_tecnicas et
         LEFT JOIN dependencias d ON et.centro_costo_id = d.id
         LEFT JOIN actividades_operativas ao ON et.actividad_operativa_id = ao.id
         LEFT JOIN proveedores p ON et.proveedor_id = p.id
-        JOIN usuarios u ON et.creado_por = u.id
+        LEFT JOIN usuarios u ON et.creado_por = u.id
         ORDER BY et.fecha_creacion DESC
         """
     )
@@ -113,9 +115,9 @@ def pagina_ver(id):
 
     items = query(
         """
-        SELECT ie.*, tb.nombre AS tipo_bien_nombre
+        SELECT ie.*, COALESCE(tb.nombre, 'Sin tipo') AS tipo_bien_nombre
         FROM items_especificacion ie
-        JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
+        LEFT JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
         WHERE ie.especificacion_id = %s
         ORDER BY ie.id
         """,
@@ -137,8 +139,25 @@ def pagina_ver(id):
         f"de las metas y actividades programadas de la {cc_nombre}."
     ) if denom and cc_nombre else ''
 
+    # Calcular progreso de fichas técnicas
+    total_requerido = sum(float(item.get('cantidad', 1)) for item in items) if items else 0
+    fichas_finalizadas = 0
+    if total_requerido > 0:
+        fichas_res = query(
+            "SELECT COUNT(*) as total FROM fichas_tecnicas WHERE especificacion_id = %s AND estado = 'FINALIZADA'",
+            (id,), fetchone=True
+        )
+        fichas_finalizadas = fichas_res['total'] if fichas_res else 0
+
+    progreso = {
+        'fichas_requeridas': int(total_requerido),
+        'fichas_finalizadas': fichas_finalizadas,
+        'porcentaje': round((fichas_finalizadas / total_requerido * 100) if total_requerido > 0 else 0)
+    }
+
     return render_template('especificacion_ver.html', et=et, items=items,
-                           finalidad_auto=finalidad_auto, objetivo_auto=objetivo_auto)
+                           finalidad_auto=finalidad_auto, objetivo_auto=objetivo_auto,
+                           progreso=progreso)
 
 
 # ============================================================
@@ -289,7 +308,7 @@ def crear_especificacion_referencia():
                 """,
                 (
                     et_id,
-                    it.get('tipo_bien_id'),
+                    it.get('tipo_bien_id') or None,
                     it.get('descripcion', '').strip(),
                     it.get('cantidad', 1),
                     it.get('unidad_medida', 'UNIDAD').strip() or 'UNIDAD',
@@ -313,7 +332,7 @@ def actualizar_especificacion(id):
     if not et:
         return jsonify({'error': 'ET no encontrada'}), 404
     if et['estado'] != 'BORRADOR':
-        return jsonify({'error': 'Solo se puede editar una ET en BORRADOR'}), 400
+        return jsonify({'error': 'Solo se puede editar una ET en estado BORRADOR. Puede reabrir la ET primero.'}), 400
 
     data = request.get_json()
     sets = []
@@ -352,7 +371,7 @@ def listar_items(id):
         SELECT ie.*, tb.nombre AS tipo_bien_nombre,
                tb.caracteristicas_tipicas
         FROM items_especificacion ie
-        JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
+        LEFT JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
         WHERE ie.especificacion_id = %s
         ORDER BY ie.id
         """,
@@ -530,6 +549,33 @@ def finalizar_especificacion(id):
     return jsonify({'message': 'Especificación Técnica finalizada correctamente', 'id': id})
 
 
+@especificaciones_bp.route('/api/especificaciones/<int:id>/reabrir', methods=['POST'])
+@login_required
+def reabrir_especificacion(id):
+    """Reabre una ET FINALIZADA para permitir ediciones. Cambia estado a BORRADOR."""
+    et = query(
+        "SELECT estado, origen FROM especificaciones_tecnicas WHERE id = %s",
+        (id,), fetchone=True
+    )
+    if not et:
+        return jsonify({'error': 'Especificación Técnica no encontrada'}), 404
+    if et['estado'] != 'FINALIZADA':
+        return jsonify({'error': 'Solo se puede reabrir una ET en estado FINALIZADA'}), 400
+
+    execute(
+        """
+        UPDATE especificaciones_tecnicas
+        SET estado = 'BORRADOR',
+            finalizado_por = NULL,
+            fecha_finalizacion = NULL
+        WHERE id = %s
+        """,
+        (id,)
+    )
+
+    return jsonify({'message': 'Especificación Técnica reabierta para edición', 'id': id})
+
+
 @especificaciones_bp.route('/api/especificaciones/<int:id>/documento', methods=['GET'])
 @login_required
 def descargar_documento_et(id):
@@ -556,7 +602,7 @@ def descargar_documento_et(id):
         """
         SELECT ie.*, tb.nombre AS tipo_bien_nombre
         FROM items_especificacion ie
-        JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
+        LEFT JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
         WHERE ie.especificacion_id = %s
         ORDER BY ie.id
         """,
@@ -610,10 +656,10 @@ def descargar_documento_et(id):
 @especificaciones_bp.route('/api/especificaciones/finalizadas', methods=['GET'])
 @login_required
 def listar_finalizadas():
-    """Lista las ET finalizadas (para seleccionar al crear Fichas Técnicas)."""
+    """Lista las ETs disponibles (para seleccionar al crear Fichas Técnicas)."""
     ets = query(
         """
-        SELECT et.id, et.numero_pedido, et.fecha_pedido, et.anio_fiscal,
+        SELECT et.id, et.numero_pedido, et.fecha_pedido, et.anio_fiscal, et.estado,
                et.denominacion_adquisicion, et.proveedor_id,
                d.nombre AS centro_costo_nombre,
                p.razon_social AS proveedor_nombre, p.ruc AS proveedor_ruc,
@@ -624,7 +670,7 @@ def listar_finalizadas():
         FROM especificaciones_tecnicas et
         LEFT JOIN dependencias d ON et.centro_costo_id = d.id
         LEFT JOIN proveedores p ON et.proveedor_id = p.id
-        WHERE et.estado = 'FINALIZADA'
+        WHERE et.estado != 'ANULADA'
         ORDER BY et.fecha_creacion DESC
         """
     )

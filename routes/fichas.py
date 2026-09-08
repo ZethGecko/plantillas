@@ -207,7 +207,7 @@ def pagina_ver(id):
                uf.nombre_completo AS finalizado_por_nombre
         FROM fichas_tecnicas ft
         JOIN items_especificacion ie ON ft.item_id = ie.id
-        JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
+        LEFT JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
         JOIN especificaciones_tecnicas et ON ft.especificacion_id = et.id
         LEFT JOIN responsables r ON ft.responsable_id = r.id
         LEFT JOIN dependencias d ON r.dependencia_id = d.id
@@ -387,13 +387,13 @@ def crear_ficha():
                p.telefono AS prov_tel, p.correo AS prov_correo
         FROM especificaciones_tecnicas et
         LEFT JOIN proveedores p ON et.proveedor_id = p.id
-        WHERE et.id = %s AND et.estado = 'FINALIZADA'
+        WHERE et.id = %s AND et.estado != 'ANULADA'
         """,
         (data['especificacion_id'],),
         fetchone=True
     )
     if not et:
-        return jsonify({'error': 'La Especificación Técnica no existe o no está finalizada'}), 400
+        return jsonify({'error': 'La Especificación Técnica no existe o está anulada'}), 400
 
     # Verificar que el ítem pertenece a la ET
     item = query(
@@ -604,7 +604,7 @@ def finalizar_ficha(id):
         """
         SELECT tb.requiere_serie
         FROM items_especificacion ie
-        JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
+        LEFT JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
         WHERE ie.id = %s
         """,
         (ft.get('item_id'),),
@@ -768,13 +768,13 @@ def carga_masiva():
                p.telefono AS prov_tel, p.correo AS prov_correo
         FROM especificaciones_tecnicas et
         LEFT JOIN proveedores p ON et.proveedor_id = p.id
-        WHERE et.id = %s AND et.estado = 'FINALIZADA'
+        WHERE et.id = %s AND et.estado != 'ANULADA'
         """,
         (especificacion_id,),
         fetchone=True
     )
     if not et:
-        return jsonify({'error': 'ET no encontrada o no finalizada'}), 400
+        return jsonify({'error': 'ET no encontrada o está anulada'}), 400
 
     item = query(
         "SELECT * FROM items_especificacion WHERE id = %s AND especificacion_id = %s",
@@ -791,7 +791,7 @@ def carga_masiva():
         """
         SELECT tb.requiere_serie
         FROM items_especificacion ie
-        JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
+        LEFT JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
         WHERE ie.id = %s
         """,
         (item_id,),
@@ -956,7 +956,7 @@ def _generar_buffer_ft(id):
                d.nombre AS dependencia_nombre, d.edificio AS edificio_nombre
         FROM fichas_tecnicas ft
         JOIN items_especificacion ie ON ft.item_id = ie.id
-        JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
+        LEFT JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
         JOIN especificaciones_tecnicas et ON ft.especificacion_id = et.id
         LEFT JOIN responsables r ON ft.responsable_id = r.id
         LEFT JOIN dependencias d ON r.dependencia_id = d.id

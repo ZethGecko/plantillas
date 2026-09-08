@@ -1,6 +1,7 @@
 /* ============================================================
    JavaScript para Registro de ET Recibida (Físico / Referencia)
    Optimizado para transcripción rápida desde documento físico.
+   v2 — Sin Tipo de Bien ni Clasificador, con toast notifications
    ============================================================ */
 
 let tiposBienCache = [];
@@ -17,9 +18,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 async function cargarCatalogos() {
     try {
-        const [respDep, respProv, respTipos] = await Promise.all([
+        const [respDep, respTipos] = await Promise.all([
             fetch('/api/dependencias'),
-            fetch('/api/proveedores'),
             fetch('/api/tipos-bien')
         ]);
 
@@ -34,39 +34,17 @@ async function cargarCatalogos() {
             if (valActual) sel.value = valActual;
         }
 
-        if (respProv.ok) {
-            const provs = await respProv.json();
-            const sel = document.getElementById('proveedor_id');
-            const valActual = sel.value;
-            sel.innerHTML = '<option value="">-- Seleccionar --</option>';
-            provs.forEach(p => {
-                sel.innerHTML += `<option value="${p.id}">${p.razon_social} (RUC: ${p.ruc})</option>`;
-            });
-            if (valActual) sel.value = valActual;
-        }
 
         if (respTipos.ok) {
             tiposBienCache = await respTipos.json();
-            actualizarSelectsTipoBien();
         }
     } catch (err) {
         console.error('Error al cargar catálogos:', err);
     }
 }
 
-function actualizarSelectsTipoBien() {
-    document.querySelectorAll('.select-tipo-bien').forEach(sel => {
-        const valActual = sel.value;
-        sel.innerHTML = '<option value="">-- Seleccionar --</option>';
-        tiposBienCache.forEach(tb => {
-            sel.innerHTML += `<option value="${tb.id}">${tb.nombre}</option>`;
-        });
-        if (valActual) sel.value = valActual;
-    });
-}
-
 // ============================================================
-// Tabla dinámica de ítems del pedido
+// Tabla dinámica de ítems del pedido (sin Tipo de Bien ni Clasificador)
 // ============================================================
 
 function agregarFilaItem() {
@@ -76,16 +54,6 @@ function agregarFilaItem() {
     const tr = document.createElement('tr');
     tr.id = `fila-item-${idx}`;
     tr.innerHTML = `
-        <td>
-            <div style="display:flex; gap:0.25rem;">
-                <select class="form-control select-tipo-bien" id="item-tipo-${idx}" required>
-                    <option value="">-- Tipo --</option>
-                    ${tiposBienCache.map(tb => `<option value="${tb.id}">${tb.nombre}</option>`).join('')}
-                </select>
-                <button type="button" class="btn btn-secondary btn-sm"
-                        onclick="abrirModalTipoBien(${idx})" title="Nuevo tipo">+</button>
-            </div>
-        </td>
         <td>
             <input type="text" class="form-control" id="item-desc-${idx}"
                    placeholder="Ej: IMPRESORA MULTIFUNCIÓN ECOTANK" required>
@@ -97,10 +65,6 @@ function agregarFilaItem() {
         <td>
             <input type="text" class="form-control" id="item-unidad-${idx}"
                    value="UNIDAD" style="width:100px;">
-        </td>
-        <td>
-            <input type="text" class="form-control" id="item-clasif-${idx}"
-                   placeholder="2.6.3.2.2.1" style="width:120px;">
         </td>
         <td class="text-center">
             <button type="button" class="btn btn-danger btn-sm"
@@ -116,7 +80,7 @@ function eliminarFilaItem(idx) {
         // No permitir eliminar si solo queda una fila
         const filas = document.querySelectorAll('#items-tbody tr');
         if (filas.length <= 1) {
-            alert('Debe haber al menos un ítem en el pedido.');
+            showToast('Debe haber al menos un ítem en el pedido', 'warning');
             return;
         }
         fila.remove();
@@ -124,7 +88,7 @@ function eliminarFilaItem(idx) {
 }
 
 // ============================================================
-// Modales inline (Dependencia, Proveedor, Tipo de Bien)
+// Modales inline (Dependencia, Proveedor)
 // ============================================================
 
 function abrirModal(id) {
@@ -135,15 +99,9 @@ function cerrarModal(id) {
     document.getElementById(id).classList.remove('active');
 }
 
-let targetIndexTipoBien = null;
-function abrirModalTipoBien(idx) {
-    targetIndexTipoBien = idx;
-    abrirModal('modal-tipo-bien');
-}
-
 async function guardarDependenciaModal() {
     const nombre = document.getElementById('modal-dep-nombre').value.trim();
-    if (!nombre) { alert('Ingrese el nombre de la oficina'); return; }
+    if (!nombre) { showToast('Ingrese el nombre de la oficina', 'warning'); return; }
 
     try {
         const resp = await fetch('/api/dependencias', {
@@ -156,7 +114,7 @@ async function guardarDependenciaModal() {
             })
         });
         const res = await resp.json();
-        if (!resp.ok) { alert(res.error || 'Error al guardar'); return; }
+        if (!resp.ok) { showToast(res.error || 'Error al guardar', 'error'); return; }
 
         cerrarModal('modal-dependencia');
         // Limpiar campos del modal
@@ -165,80 +123,12 @@ async function guardarDependenciaModal() {
         document.getElementById('modal-dep-pabellon').value = '';
         await cargarCatalogos();
         document.getElementById('centro_costo_id').value = res.id;
+        showToast('Oficina registrada correctamente', 'success');
     } catch (e) {
-        alert('Error de conexión');
+        showToast('Error de conexión al servidor', 'error');
     }
 }
 
-async function guardarProveedorModal() {
-    const ruc = document.getElementById('modal-prov-ruc').value.trim();
-    const razon = document.getElementById('modal-prov-razon').value.trim();
-
-    if (!ruc || ruc.length !== 11 || !/^\d+$/.test(ruc)) {
-        alert('Ingrese un RUC válido de 11 dígitos'); return;
-    }
-    if (!razon) { alert('Ingrese la Razón Social'); return; }
-
-    try {
-        const resp = await fetch('/api/proveedores', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-                ruc,
-                razon_social: razon,
-                direccion: document.getElementById('modal-prov-direccion').value.trim(),
-                telefono: document.getElementById('modal-prov-telefono').value.trim(),
-                correo: document.getElementById('modal-prov-correo').value.trim()
-            })
-        });
-        const res = await resp.json();
-        if (!resp.ok) { alert(res.error || 'Error al guardar'); return; }
-
-        cerrarModal('modal-proveedor');
-        // Limpiar campos del modal
-        ['modal-prov-ruc', 'modal-prov-razon', 'modal-prov-direccion',
-         'modal-prov-telefono', 'modal-prov-correo'].forEach(id => {
-            document.getElementById(id).value = '';
-        });
-        await cargarCatalogos();
-        document.getElementById('proveedor_id').value = res.id;
-    } catch (e) {
-        alert('Error de conexión');
-    }
-}
-
-async function guardarTipoBienModal() {
-    const nombre = document.getElementById('modal-tb-nombre').value.trim();
-    const requiere_serie = document.getElementById('modal-tb-requiere-serie').checked;
-
-    if (!nombre) { alert('Ingrese el nombre del tipo de bien'); return; }
-
-    try {
-        const resp = await fetch('/api/tipos-bien', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-                nombre,
-                caracteristicas_tipicas: [],
-                requiere_serie
-            })
-        });
-        const res = await resp.json();
-        if (!resp.ok) { alert(res.error || 'Error al guardar'); return; }
-
-        cerrarModal('modal-tipo-bien');
-        document.getElementById('modal-tb-nombre').value = '';
-        document.getElementById('modal-tb-requiere-serie').checked = true;
-        await cargarCatalogos();
-        // Seleccionar el tipo recién creado en la fila correspondiente
-        if (targetIndexTipoBien !== null) {
-            const sel = document.getElementById(`item-tipo-${targetIndexTipoBien}`);
-            if (sel) sel.value = res.id;
-        }
-    } catch (e) {
-        alert('Error de conexión');
-    }
-}
 
 // ============================================================
 // Guardar Registro por Referencia
@@ -249,44 +139,37 @@ async function guardarEspecificacionReferencia() {
     const fecha_pedido = document.getElementById('fecha_pedido').value;
     const denominacion = document.getElementById('denominacion_adquisicion').value.trim();
 
-    // Validaciones
-    if (!numero_pedido) { alert('Ingrese el número de pedido de compra'); return; }
-    if (!fecha_pedido) { alert('Ingrese la fecha del pedido'); return; }
-    if (!denominacion) { alert('Ingrese la denominación de la adquisición'); return; }
+    // Validaciones con toasts
+    if (!numero_pedido) { showToast('Ingrese el número de pedido de compra', 'warning'); return; }
+    if (!fecha_pedido) { showToast('Ingrese la fecha del pedido', 'warning'); return; }
+    if (!denominacion) { showToast('Ingrese la denominación de la adquisición', 'warning'); return; }
 
-    // Recolectar ítems visibles
+    // Recolectar ítems visibles (sin tipo_bien ni clasificador)
     const items = [];
     const filas = document.querySelectorAll('#items-tbody tr');
 
     for (const fila of filas) {
         const idx = fila.id.replace('fila-item-', '');
-        const tipo_bien_id = document.getElementById(`item-tipo-${idx}`)?.value;
         const descripcion = document.getElementById(`item-desc-${idx}`)?.value.trim();
         const cantidad = parseInt(document.getElementById(`item-cant-${idx}`)?.value || '1', 10);
         const unidad = document.getElementById(`item-unidad-${idx}`)?.value.trim() || 'UNIDAD';
-        const clasificador = document.getElementById(`item-clasif-${idx}`)?.value.trim() || '';
 
-        if (!tipo_bien_id) {
-            alert(`Seleccione el tipo de bien en el ítem ${items.length + 1}`); return;
-        }
         if (!descripcion) {
-            alert(`Ingrese la descripción en el ítem ${items.length + 1}`); return;
+            showToast(`Ingrese la descripción en el ítem ${items.length + 1}`, 'warning'); return;
         }
         if (cantidad <= 0) {
-            alert(`La cantidad debe ser mayor a 0 en el ítem ${items.length + 1}`); return;
+            showToast(`La cantidad debe ser mayor a 0 en el ítem ${items.length + 1}`, 'warning'); return;
         }
 
         items.push({
-            tipo_bien_id: parseInt(tipo_bien_id, 10),
             descripcion,
             cantidad,
             unidad_medida: unidad,
-            clasificador
         });
     }
 
     if (items.length === 0) {
-        alert('Debe registrar al menos un ítem del pedido'); return;
+        showToast('Debe registrar al menos un ítem del pedido', 'warning'); return;
     }
 
     // Construir FormData (multipart para adjunto)
@@ -295,7 +178,6 @@ async function guardarEspecificacionReferencia() {
     formData.append('fecha_pedido', fecha_pedido);
     formData.append('denominacion_adquisicion', denominacion);
     formData.append('centro_costo_id', document.getElementById('centro_costo_id').value || '');
-    formData.append('proveedor_id', document.getElementById('proveedor_id').value || '');
     formData.append('meta_codigo', document.getElementById('meta_codigo').value.trim());
     formData.append('anio_fiscal', document.getElementById('anio_fiscal').value.trim());
     formData.append('finalidad_publica', document.getElementById('finalidad_publica').value.trim());
@@ -320,15 +202,17 @@ async function guardarEspecificacionReferencia() {
         const res = await resp.json();
 
         if (resp.ok) {
-            alert('✅ Especificación Técnica registrada exitosamente.\n\nYa puede crear Fichas Técnicas para los bienes de este pedido.');
-            window.location.href = '/especificaciones';
+            showToast('Especificación Técnica registrada exitosamente. Ya puede crear Fichas Técnicas.', 'success', 5000);
+            setTimeout(() => {
+                window.location.href = '/especificaciones';
+            }, 1200);
         } else {
-            alert('❌ ' + (res.error || 'Error al registrar'));
+            showToast(res.error || 'Error al registrar', 'error');
             btn.disabled = false;
             btn.innerHTML = '💾 Registrar Especificación';
         }
     } catch (err) {
-        alert('❌ Error de conexión con el servidor');
+        showToast('Error de conexión con el servidor', 'error');
         btn.disabled = false;
         btn.innerHTML = '💾 Registrar Especificación';
     }

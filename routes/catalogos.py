@@ -448,9 +448,9 @@ def sugerir_modelo():
 @login_required
 def caracteristicas_web():
     """
-    Busca en la web (Firecrawl, con respaldo DuckDuckGo) las especificaciones
-    técnicas a partir de la marca y modelo del producto. No usa caché: siempre
-    consulta la web para listar las características del fabricante.
+    Busca especificaciones técnicas a partir de la marca y modelo del producto.
+    1. Si existe en catalogo_modelos (verificado o con características válidas), lo retorna al instante.
+    2. Si no existe, realiza la búsqueda web (Firecrawl / Web Scraper).
     """
     from services.firecrawl_service import buscar_caracteristicas_web
 
@@ -460,11 +460,40 @@ def caracteristicas_web():
     if not marca and not modelo:
         return jsonify({'error': 'Ingrese al menos la marca o el modelo'}), 400
 
+    # 1. Verificar si existe en catalogo_modelos
+    cat = query(
+        """
+        SELECT caracteristicas, fuente, verificado
+        FROM catalogo_modelos
+        WHERE UPPER(marca) = UPPER(%s) AND UPPER(modelo) = UPPER(%s)
+        LIMIT 1
+        """,
+        (marca, modelo),
+        fetchone=True
+    )
+    if cat and cat.get('caracteristicas'):
+        chars = cat['caracteristicas']
+        if isinstance(chars, str):
+            try:
+                chars = json.loads(chars)
+            except Exception:
+                chars = []
+        if isinstance(chars, list) and len(chars) > 0:
+            return jsonify({
+                'marca': marca,
+                'modelo': modelo,
+                'fuente': cat.get('fuente', 'CATALOGO_INTERNO'),
+                'verificado': cat.get('verificado', False),
+                'caracteristicas': chars
+            })
+
+    # 2. Si no existe en catálogo, buscar en la web
     specs = buscar_caracteristicas_web(marca, modelo)
     return jsonify({
         'marca': marca,
         'modelo': modelo,
         'fuente': 'firecrawl' if os.environ.get('FIRECRAWL_API_KEY') else 'web-fallback',
+        'verificado': False,
         'caracteristicas': specs
     })
 

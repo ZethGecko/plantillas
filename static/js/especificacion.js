@@ -24,7 +24,6 @@ function cargarETExistente(et) {
     etId = et.id;
     if (et.centro_costo_id && document.getElementById('centro_costo_id')) document.getElementById('centro_costo_id').value = et.centro_costo_id;
     if (et.actividad_operativa_id && document.getElementById('actividad_operativa_id')) document.getElementById('actividad_operativa_id').value = et.actividad_operativa_id;
-    if (et.proveedor_id && document.getElementById('proveedor_id')) document.getElementById('proveedor_id').value = et.proveedor_id;
     if (et.denominacion_adquisicion && document.getElementById('denominacion_adquisicion')) document.getElementById('denominacion_adquisicion').value = et.denominacion_adquisicion;
     if (et.numero_pedido && document.getElementById('numero_pedido')) document.getElementById('numero_pedido').value = et.numero_pedido;
     if (et.meta_anio) {
@@ -79,22 +78,7 @@ function cargarActividades() {
         });
 }
 
-function cargarProveedores() {
-    return fetch('/api/proveedores')
-        .then(r => r.json())
-        .then(data => {
-            const sel = document.getElementById('proveedor_id');
-            if (sel) {
-                sel.innerHTML = '<option value="">— Seleccione proveedor (opcional) —</option>';
-                data.forEach(p => {
-                    const opt = document.createElement('option');
-                    opt.value = p.id;
-                    opt.textContent = p.razon_social + ' (RUC: ' + p.ruc + ')';
-                    sel.appendChild(opt);
-                });
-            }
-        });
-}
+
 
 function cargarTiposBien() {
     return fetch('/api/tipos-bien')
@@ -128,17 +112,18 @@ function guardarDependencia() {
         edificio: document.getElementById('dep-edificio').value.trim(),
         pabellon: document.getElementById('dep-pabellon').value.trim(),
     };
-    if (!body.nombre) { alert('El nombre es obligatorio'); return; }
+    if (!body.nombre) { showToast('El nombre es obligatorio', 'warning'); return; }
 
     fetch('/api/dependencias', {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
     })
     .then(r => r.json().then(data => ({status: r.status, data})))
     .then(({status, data}) => {
-        if (status >= 400) { alert(data.error || 'Error'); return; }
+        if (status >= 400) { showToast(data.error || 'Error al guardar', 'error'); return; }
         cerrarModal('modal-dependencia');
         cargarDependencias();
         setTimeout(() => { document.getElementById('centro_costo_id').value = data.id; }, 300);
+        showToast('Dependencia registrada correctamente', 'success');
     });
 }
 
@@ -151,17 +136,18 @@ function guardarActividad() {
         codigo: document.getElementById('act-codigo').value.trim(),
         nombre: document.getElementById('act-nombre').value.trim(),
     };
-    if (!body.codigo || !body.nombre) { alert('Código y nombre son obligatorios'); return; }
+    if (!body.codigo || !body.nombre) { showToast('Código y nombre son obligatorios', 'warning'); return; }
 
     fetch('/api/actividades-operativas', {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
     })
     .then(r => r.json().then(data => ({status: r.status, data})))
     .then(({status, data}) => {
-        if (status >= 400) { alert(data.error || 'Error'); return; }
+        if (status >= 400) { showToast(data.error || 'Error al guardar', 'error'); return; }
         cerrarModal('modal-actividad');
         cargarActividades();
         setTimeout(() => { document.getElementById('actividad_operativa_id').value = data.id; }, 300);
+        showToast('Actividad registrada correctamente', 'success');
     });
 }
 
@@ -173,7 +159,6 @@ function guardarET() {
     const numEl = document.getElementById('numero_pedido');
     const denEl = document.getElementById('denominacion_adquisicion');
     const fecEl = document.getElementById('fecha_pedido');
-    const provEl = document.getElementById('proveedor_id');
     const ccEl = document.getElementById('centro_costo_id');
     const actEl = document.getElementById('actividad_operativa_id');
     const metaCodEl = document.getElementById('meta_codigo');
@@ -182,12 +167,11 @@ function guardarET() {
     const numero_pedido = numEl ? numEl.value.trim() : '';
     const denominacion = denEl ? denEl.value.trim() : '';
     const fecha = fecEl ? fecEl.value : '';
-    const proveedor_id = (provEl && provEl.value) ? parseInt(provEl.value) : null;
 
-    if (!denominacion) { alert('La denominación de la adquisición es obligatoria'); return; }
-    if (!numero_pedido) { alert('El número de pedido es obligatorio'); return; }
-    if (!/^\d+$/.test(numero_pedido)) { alert('El número de pedido debe contener solo dígitos'); return; }
-    if (!fecha) { alert('La fecha del pedido es obligatoria'); return; }
+    if (!denominacion) { showToast('La denominación de la adquisición es obligatoria', 'warning'); return; }
+    if (!numero_pedido) { showToast('El número de pedido es obligatorio', 'warning'); return; }
+    if (!/^\d+$/.test(numero_pedido)) { showToast('El número de pedido debe contener solo dígitos', 'warning'); return; }
+    if (!fecha) { showToast('La fecha del pedido es obligatoria', 'warning'); return; }
 
     const meta_codigo = metaCodEl ? metaCodEl.value.trim() : '';
     const anio_fiscal = (anioEl && parseInt(anioEl.value)) ? parseInt(anioEl.value) : 2026;
@@ -202,7 +186,6 @@ function guardarET() {
         meta_anio: meta_anio,
         anio_fiscal: anio_fiscal,
         fecha_pedido: fecha,
-        proveedor_id: proveedor_id,
     };
 
     const url = etId ? ('/api/especificaciones/' + etId) : '/api/especificaciones';
@@ -214,18 +197,18 @@ function guardarET() {
     .then(r => r.json().then(data => ({status: r.status, data})))
     .then(({status, data}) => {
         if (status >= 400) {
-            alert(data.error || 'Error al guardar');
+            showToast(data.error || 'Error al guardar', 'error');
             return;
         }
         if (!etId && data.id) {
             etId = data.id;
         }
-        alert('Datos del pedido guardados correctamente');
+        showToast('Datos del pedido guardados correctamente', 'success');
         document.getElementById('seccion-items').classList.remove('hidden');
     })
     .catch(err => {
         console.error('Error al guardar ET:', err);
-        alert('Error de conexión al guardar');
+        showToast('Error de conexión al guardar', 'error');
     });
 }
 
@@ -298,7 +281,7 @@ function guardarItem() {
     const tipoBienId = parseInt(document.getElementById('item-tipo-bien').value);
     const descripcion = document.getElementById('item-descripcion').value.trim();
 
-    if (!tipoBienId || !descripcion) { alert('Tipo de bien y descripción son obligatorios'); return; }
+    if (!tipoBienId || !descripcion) { showToast('Tipo de bien y descripción son obligatorios', 'warning'); return; }
 
     // Recolectar características
     const charRows = document.querySelectorAll('#caracteristicas-list .char-row');
@@ -331,7 +314,7 @@ function guardarItem() {
     })
     .then(r => r.json().then(data => ({status: r.status, data})))
     .then(({status, data}) => {
-        if (status >= 400) { alert(data.error || 'Error'); return; }
+        if (status >= 400) { showToast(data.error || 'Error al agregar ítem', 'error'); return; }
 
         // Subir imagen si hay
         const imgInput = document.getElementById('item-imagen');
@@ -359,16 +342,14 @@ function cargarItemsLista() {
             }
 
             let html = '<div class="table-wrap" style="border:none;"><table class="table"><thead><tr>';
-            html += '<th>N° Ítem</th><th>Tipo</th><th>Descripción</th><th>Clasificador</th><th>Cantidad</th><th>Unidad</th><th></th>';
+            html += '<th>N° Ítem</th><th>Descripción</th><th>Cantidad</th><th>Unidad</th><th></th>';
             html += '</tr></thead><tbody>';
 
             items.forEach((item, i) => {
                 const num = String(i + 1).padStart(3, '0');
                 html += '<tr>';
                 html += '<td><strong>' + num + '</strong></td>';
-                html += '<td>' + (item.tipo_bien_nombre || '') + '</td>';
                 html += '<td>' + item.descripcion + '</td>';
-                html += '<td><code>' + (item.clasificador || '-') + '</code></td>';
                 html += '<td>' + parseFloat(item.cantidad).toFixed(2) + '</td>';
                 html += '<td>' + item.unidad_medida + '</td>';
                 html += '<td>';
@@ -379,7 +360,7 @@ function cargarItemsLista() {
                 // Mostrar características debajo
                 const chars = item.caracteristicas || [];
                 if (chars.length > 0) {
-                    html += '<tr><td></td><td colspan="6"><div class="char-list" style="padding:0.5rem 0;">';
+                    html += '<tr><td></td><td colspan="4"><div class="char-list" style="padding:0.5rem 0;">';
                     html += '<strong class="text-sm">Características:</strong><br>';
                     chars.forEach(c => {
                         html += '<span class="text-sm">• <strong>' + c.nombre + ':</strong> ' + (c.valor || c.valor_sugerido || '-') + '</span><br>';
@@ -389,7 +370,7 @@ function cargarItemsLista() {
 
                 // Imagen
                 if (item.imagen_referencial) {
-                    html += '<tr><td></td><td colspan="6">';
+                    html += '<tr><td></td><td colspan="4">';
                     html += '<img src="/static/' + item.imagen_referencial + '" style="max-width:300px;border-radius:8px;border:1px solid #e2e8f0;" alt="Imagen referencial">';
                     html += '</td></tr>';
                 }
@@ -400,25 +381,31 @@ function cargarItemsLista() {
         });
 }
 
-function eliminarItem(itemId) {
-    if (!confirm('¿Eliminar este ítem?')) return;
+async function eliminarItem(itemId) {
+    const ok = await showConfirm('Eliminar ítem', '¿Desea eliminar este ítem del pedido?', { confirmText: 'Eliminar', type: 'danger', icon: '🗑️' });
+    if (!ok) return;
     fetch('/api/especificaciones/' + etId + '/items/' + itemId, { method: 'DELETE' })
-        .then(r => { if (r.ok) cargarItemsLista(); });
+        .then(r => { if (r.ok) { showToast('Ítem eliminado', 'success'); cargarItemsLista(); } });
 }
 
 // ============================================================
 // Finalizar ET
 // ============================================================
 
-function finalizarET() {
-    if (!confirm('¿Finalizar esta Especificación Técnica? Una vez finalizada, no se podrán modificar los datos.')) return;
+async function finalizarET() {
+    const ok = await showConfirm(
+        'Finalizar Especificación Técnica',
+        'Una vez finalizada, la ET quedará lista para crear Fichas Técnicas. Podrá reabrir para edición si lo necesita.',
+        { confirmText: 'Sí, finalizar', type: 'success', icon: '✅' }
+    );
+    if (!ok) return;
 
     fetch('/api/especificaciones/' + etId + '/finalizar', { method: 'POST' })
         .then(r => r.json().then(data => ({status: r.status, data})))
         .then(({status, data}) => {
-            if (status >= 400) { alert(data.error || 'Error al finalizar'); return; }
-            alert('Especificación Técnica finalizada correctamente');
-            window.location.href = '/especificaciones/' + etId;
+            if (status >= 400) { showToast(data.error || 'Error al finalizar', 'error'); return; }
+            showToast('Especificación Técnica finalizada correctamente', 'success');
+            setTimeout(() => { window.location.href = '/especificaciones/' + etId; }, 1000);
         });
 }
 
@@ -434,7 +421,7 @@ function abrirModalTipoBien() {
 
 function guardarTipoBien() {
     const nombre = document.getElementById('tb-nombre').value.trim();
-    if (!nombre) { alert('El nombre del tipo de bien es obligatorio'); return; }
+    if (!nombre) { showToast('El nombre del tipo de bien es obligatorio', 'warning'); return; }
 
     // Parsear las características (una por línea)
     const lineas = document.getElementById('tb-caracteristicas').value.trim().split('\n');
@@ -449,7 +436,7 @@ function guardarTipoBien() {
     })
     .then(r => r.json().then(data => ({status: r.status, data})))
     .then(({status, data}) => {
-        if (status >= 400) { alert(data.error || 'Error al guardar tipo de bien'); return; }
+        if (status >= 400) { showToast(data.error || 'Error al guardar tipo de bien', 'error'); return; }
         cerrarModal('modal-tipo-bien');
         cargarTiposBien().then(() => {
             document.getElementById('item-tipo-bien').value = data.id;

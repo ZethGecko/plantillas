@@ -37,6 +37,9 @@
                class="btn btn-secondary" title="Descargar todas las Fichas Técnicas finalizadas en un archivo .ZIP">
                 📦 Descargar Fichas (.ZIP)
             </a>
+            <button type="button" class="btn btn-secondary" onclick="reabrirET({{ et.id }})" title="Reabrir para edición">
+                🔓 Editar ET
+            </button>
             {% elif et.estado == 'BORRADOR' %}
             <a href="{{ url_for('especificaciones.pagina_editar', id=et.id) }}"
                class="btn btn-primary">
@@ -134,7 +137,36 @@
     </div>
     {% endif %}
 
-    <!-- Card 4: Ítems del Pedido -->
+    <!-- Card 4: Progreso de Fichas Técnicas -->
+    {% if progreso %}
+    <div class="card">
+        <div class="card-header">
+            <h3 class="card-title">📊 Progreso de Fichas Técnicas</h3>
+        </div>
+        <div class="card-body">
+            <div class="et-progress-container">
+                <div class="et-progress-header">
+                    <span class="et-progress-label">Fichas completadas</span>
+                    <span class="et-progress-count">{{ progreso.fichas_finalizadas }} de {{ progreso.fichas_requeridas }}</span>
+                </div>
+                <div class="et-progress-bar-bg">
+                    <div class="et-progress-bar-fill {{ 'complete' if progreso.porcentaje == 100 }}" style="width: {{ progreso.porcentaje }}%"></div>
+                </div>
+                <span class="et-progress-status {{ 'complete' if progreso.porcentaje == 100 }}">
+                    {% if progreso.porcentaje == 100 %}
+                    ✅ Todas las fichas técnicas han sido completadas
+                    {% elif progreso.fichas_finalizadas == 0 %}
+                    Aún no se han creado fichas técnicas para este pedido
+                    {% else %}
+                    Faltan {{ progreso.fichas_requeridas - progreso.fichas_finalizadas }} ficha(s) por completar
+                    {% endif %}
+                </span>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Card 5: Ítems del Pedido -->
     <div class="card">
         <div class="card-header">
             <h3 class="card-title">📦 Ítems del Pedido ({{ items|length }})</h3>
@@ -147,10 +179,8 @@
                         <tr>
                             <th>N° Ítem</th>
                             <th>Descripción</th>
-                            <th>Clasificador</th>
                             <th>Unidad</th>
                             <th>Cantidad</th>
-                            <th>Tipo de Bien</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -158,10 +188,8 @@
                         <tr>
                             <td>{{ '%03d'|format(loop.index) }}</td>
                             <td>{{ item.descripcion }}</td>
-                            <td><code>{{ item.clasificador or '-' }}</code></td>
                             <td>{{ item.unidad_medida }}</td>
                             <td>{{ item.cantidad }}</td>
-                            <td><strong>{{ item.tipo_bien_nombre }}</strong></td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -173,7 +201,7 @@
                 {% for item in items %}
                 <div class="item-card">
                     <div class="item-header">
-                        <h4>Ítem {{ '%03d'|format(loop.index) }}: {{ item.tipo_bien_nombre }} — {{ item.descripcion }}</h4>
+                        <h4>Ítem {{ '%03d'|format(loop.index) }}: {{ item.descripcion }}</h4>
                         <span class="badge badge-draft">{{ item.cantidad }} {{ item.unidad_medida }}</span>
                     </div>
 
@@ -261,4 +289,30 @@
         </div>
     </div>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function reabrirET(etId) {
+    const ok = await showConfirm(
+        'Reabrir Especificación Técnica',
+        'La ET volverá a estado BORRADOR y podrá editar sus datos. ¿Desea continuar?',
+        { confirmText: 'Sí, reabrir', type: 'warning', icon: '🔓' }
+    );
+    if (!ok) return;
+
+    try {
+        const resp = await fetch(`/api/especificaciones/${etId}/reabrir`, { method: 'POST' });
+        const data = await resp.json();
+        if (resp.ok) {
+            showToast('Especificación reabierta para edición', 'success');
+            setTimeout(() => window.location.href = `/especificaciones/${etId}/editar`, 800);
+        } else {
+            showToast(data.error || 'Error al reabrir', 'error');
+        }
+    } catch (e) {
+        showToast('Error de conexión', 'error');
+    }
+}
+</script>
 {% endblock %}

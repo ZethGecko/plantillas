@@ -261,20 +261,26 @@
 
 {% block scripts %}
 <script>
-function reabrirFicha(fichaId) {
-    if (!confirm('¿Reabrir esta Ficha Técnica para edición? Se conservará el número correlativo.')) return;
+async function reabrirFicha(fichaId) {
+    const ok = await showConfirm(
+        'Reabrir Ficha Técnica',
+        'Se conservará el número correlativo y podrá modificar los datos. ¿Desea continuar?',
+        { confirmText: 'Sí, reabrir', type: 'warning', icon: '🔓' }
+    );
+    if (!ok) return;
 
-    fetch(`/api/fichas/${fichaId}/reabrir`, { method: 'POST' })
-        .then(r => r.json().then(data => ({ status: r.status, data })))
-        .then(({ status, data }) => {
-            if (status >= 400) {
-                alert(data.error || 'Error al reabrir');
-                return;
-            }
-            alert('Ficha reabierta para edición. Puede modificar los datos y volver a finalizarla.');
-            window.location.reload();
-        })
-        .catch(err => alert('Error de conexión'));
+    try {
+        const resp = await fetch(`/api/fichas/${fichaId}/reabrir`, { method: 'POST' });
+        const data = await resp.json();
+        if (resp.ok) {
+            showToast('Ficha reabierta para edición', 'success');
+            setTimeout(() => window.location.reload(), 800);
+        } else {
+            showToast(data.error || 'Error al reabrir', 'error');
+        }
+    } catch (e) {
+        showToast('Error de conexión', 'error');
+    }
 }
 </script>
 {% endblock %}

@@ -127,7 +127,19 @@ async def _crawl_urls(urls: list) -> str:
                 try:
                     result = await crawler.arun(url=url)
                     if result and result.markdown:
-                        contenido_total += result.markdown[:5000] + "\n\n"
+                        # Clean navigation/menu/cookie noise before truncating
+                        md = result.markdown or ''
+                        # Remove markdown links that are navigation
+                        md = re.sub(r'\[([^\]]{0,30})\]\(https?://[^)]+\)', '', md)
+                        # Remove cookie/privacy blocks
+                        for noise in ['cookie', 'privacy', 'privacidad', 'política', 'terms']:
+                            idx = md.lower().find(noise)
+                            if idx > 0:
+                                # Find the paragraph boundary and remove
+                                end = md.find('\n\n', idx)
+                                if end > 0:
+                                    md = md[:idx] + md[end:]
+                        contenido_total += md[:5000] + "\n\n"
                         if len(contenido_total) > 10000:
                             break
                 except Exception:
@@ -160,11 +172,13 @@ def _extraer_con_ollama(marca: str, modelo: str, texto: str) -> list:
 REGLAS OBLIGATORIAS:
 1. Devuelve ÚNICAMENTE un arreglo JSON válido, sin ningún texto antes ni después.
 2. Cada elemento debe tener las llaves "nombre" y "valor".
-3. Redacta los valores en español formal, profesional y completo (ej: "Resolución de 4800 x 1200 dpi", "Capacidad de 250 hojas", "Conectividad Wi-Fi Direct y Ethernet").
+3. Copia los valores técnicos EXACTAMENTE como aparecen en el texto fuente. No inventes datos ni agregues adjetivos como 'de alta definición' o 'para uso intensivo'.
 4. EXTRAE SOLAMENTE datos que pertenezcan EXPLICITAMENTE al producto "{marca} {modelo}".
 5. NO agregues ni inventes componentes de laptop/computadora (como Procesador Intel, Memoria RAM DDR5, Tarjeta de Video) a menos que el producto sea efectivamente una computadora.
 6. IGNORA cualquier referencia a imágenes, URLs de imágenes o rutas de archivos de imagen.
 7. Máximo 10 características principales.
+8. Si el texto NO contiene información técnica específica sobre el producto '{marca} {modelo}', devuelve un arreglo vacío [].
+9. Verifica que el tipo de producto en el texto coincida con lo solicitado. Si el texto habla de un producto diferente (ej: especificaciones de impresora cuando se busca un cable de red), devuelve [].
 
 Ejemplo de estructura esperada:
 [
@@ -173,7 +187,7 @@ Ejemplo de estructura esperada:
 ]
 
 TEXTO DE LA PÁGINA WEB:
-{texto[:4000]}
+{texto[:8000]}
 
 JSON ARRAY:"""
 
@@ -206,26 +220,45 @@ JSON ARRAY:"""
     return []
 
 
+IGNORED_DOMAINS = [
+    'manualowl', 'manualslib', 'manual.do', 'manual.ec', 'user-manual',
+    'nodevice', 'scribd', 'manualsdir', 'safe-manuals',
+    'manual-hub', 'central-manuales', 'instrucciones-de-uso', 'ebay.com'
+]
+
 # ============================================================
 # Nivel 2: Fallback web scraping (sin Crawl4AI)
 # ============================================================
 
 def _buscar_web_fallback(marca: str, modelo: str) -> list:
-    """Scraping directo de Bing + páginas de resultados."""
+    """Scraping directo de Bing/DuckDuckGo con Ollama o regex."""
     query_str = f"{marca} {modelo} ficha tecnica especificaciones"
     urls = _bing_urls(query_str)
     specs = []
     seen = set()
 
-    for url in urls[:5]:
+    for url in urls[:4]:
         try:
             resp = requests.get(
                 url,
-                headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"},
-                timeout=10,
+                headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"},
+                timeout=8,
             )
             if resp.status_code != 200:
                 continue
+
+            # Si Ollama está disponible, usarlo para extraer specs inteligentes
+            if _ollama_disponible():
+                soup = BeautifulSoup(resp.text, 'html.parser')
+                for tag in soup(['script', 'style', 'nav', 'header', 'footer', 'noscript']):
+                    tag.decompose()
+                texto_pagina = soup.get_text(separator=' ', strip=True)
+                if len(texto_pagina) > 200:
+                    ollama_specs = _extraer_con_ollama(marca, modelo, texto_pagina[:8000])
+                    if ollama_specs:
+                        return ollama_specs
+
+            # Si no hay Ollama, fallback a regex
             page_specs = _extraer_specs_de_html(resp.text)
             for sp in page_specs:
                 key = sp['nombre'].lower()
@@ -244,7 +277,7 @@ def _buscar_web_fallback(marca: str, modelo: str) -> list:
 # ============================================================
 
 def _bing_urls(query_str: str) -> list:
-    """Obtiene URLs específicas de fichas técnicas ignorando portadas raíz genericas."""
+    """Obtiene URLs específicas de fichas técnicas ignorando portadas y sitios de manuales."""
     import base64
     from urllib.parse import unquote, urlparse
 
@@ -269,7 +302,8 @@ def _bing_urls(query_str: str) -> list:
                         href = unquote(m.group(1))
                 if href.startswith('http'):
                     parsed = urlparse(href)
-                    # Excluir portadas sin ruta interna (ej: https://epson.com.do/) y PDFs directos
+                    if any(bad in href.lower() for bad in IGNORED_DOMAINS):
+                        continue
                     if parsed.path and parsed.path != '/' and not href.lower().endswith('.pdf'):
                         if href not in seen:
                             seen.add(href)
@@ -293,6 +327,8 @@ def _bing_urls(query_str: str) -> list:
                     decoded = base64.urlsafe_b64decode(s).decode("utf-8", "ignore")
                     if decoded.startswith("http"):
                         parsed = urlparse(decoded)
+                        if any(bad in decoded.lower() for bad in IGNORED_DOMAINS):
+                            continue
                         if parsed.path and parsed.path != '/' and not decoded.lower().endswith('.pdf'):
                             if decoded not in seen:
                                 seen.add(decoded)
@@ -329,6 +365,44 @@ UNIT_PATTERN = re.compile(
 )
 
 
+DISCARD_PHRASES = [
+    'http://', 'https://', 'www.', 'cookie', 'privacidad', 'privacy',
+    'derechos reservados', 'all rights reserved', 'términos', 'terms',
+    'política', 'policy', 'suscrib', 'navegador', 'browser', 'javascript',
+    'iniciar sesión', 'login', 'registrar', 'cart', 'carrito', 'checkout',
+    'crítica', 'critica', 'reseña', 'review', 'opinión', 'opinion',
+    'comentario', 'desventaja', 'ventaja', 'pros', 'cons', 'defecto',
+    'queja', 'borde', 'común', 'comun', 'incluyen', 'aspecto',
+    'tamaño de archivo', 'tamano de archivo', 'file size', 'descargar manual'
+]
+
+def _es_valida_spec(key: str, val: str) -> bool:
+    if not key or not val:
+        return False
+    key_clean = key.strip()
+    val_clean = val.strip()
+
+    # Una clave técnica no es una oración ni párrafo
+    if len(key_clean) > 35 or len(val_clean) > 120:
+        return False
+    if len(key_clean.split()) > 4:
+        return False
+    if len(key_clean) < 2 or len(val_clean) < 2:
+        return False
+
+    if 'http://' in key.lower() or 'https://' in key.lower() or 'http://' in val.lower() or 'https://' in val.lower():
+        return False
+    if re.search(r'\[.*?\]\(.*?\)', key) or re.search(r'\[.*?\]\(.*?\)', val):
+        return False
+
+    combined = (key + ' ' + val).lower()
+    for phrase in DISCARD_PHRASES:
+        if phrase in combined:
+            return False
+
+    return True
+
+
 def _es_label_spec(key: str) -> bool:
     kl = (key or '').lower()
     return any(kw in kl for kw in SPEC_KEYWORDS)
@@ -350,7 +424,7 @@ def _extraer_specs_de_html(html: str) -> list:
         if len(cells) >= 2:
             key = re.sub(r'<[^>]+>', '', cells[0]).strip()
             val = re.sub(r'<[^>]+>', '', cells[1]).strip()
-            if _es_label_spec(key) and val and len(val) <= 100:
+            if _es_label_spec(key) and _es_valida_spec(key, val) and len(val) <= 100:
                 k = key.lower()
                 if k not in seen:
                     seen.add(k)
@@ -364,7 +438,7 @@ def _extraer_specs_de_html(html: str) -> list:
             parts = line.split(':', 1)
             key = parts[0].strip()
             val = parts[1].strip()
-            if _es_label_spec(key) and val and len(val) <= 100:
+            if _es_label_spec(key) and _es_valida_spec(key, val) and len(val) <= 100:
                 k = key.lower()
                 if k not in seen and len(specs) < 15:
                     seen.add(k)
@@ -385,7 +459,7 @@ def _extraer_specs_de_texto(text: str) -> list:
             parts = [p.strip() for p in clean.split('|') if p.strip()]
             if len(parts) >= 2:
                 key, val = parts[0], parts[1]
-                if _es_label_spec(key) and len(val) <= 100:
+                if _es_label_spec(key) and _es_valida_spec(key, val) and len(val) <= 100:
                     k = key.lower()
                     if k not in seen:
                         seen.add(k)
@@ -395,7 +469,7 @@ def _extraer_specs_de_texto(text: str) -> list:
         if ':' in clean:
             key, val = clean.split(':', 1)
             key, val = key.strip(), val.strip()
-            if _es_label_spec(key) and val and len(val) <= 100:
+            if _es_label_spec(key) and _es_valida_spec(key, val) and len(val) <= 100:
                 k = key.lower()
                 if k not in seen and len(specs) < 15:
                     seen.add(k)
@@ -417,6 +491,9 @@ def _redaccion_basica(specs: list) -> list:
     for sp in specs:
         nombre = sp.get('nombre', '').strip()
         valor = sp.get('valor', '').strip()
+
+        if not _es_valida_spec(nombre, valor):
+            continue
 
         # Capitalizar nombre
         nombre = nombre.title() if nombre.islower() else nombre

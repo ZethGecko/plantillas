@@ -80,7 +80,7 @@ def buscar_fichas():
                uf.nombre_completo AS finalizado_por_nombre
         FROM fichas_tecnicas ft
         JOIN items_especificacion ie ON ft.item_id = ie.id
-        JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
+        LEFT JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
         JOIN especificaciones_tecnicas et ON ft.especificacion_id = et.id
         LEFT JOIN responsables r ON ft.responsable_id = r.id
         LEFT JOIN usuarios u ON ft.creado_por = u.id
@@ -135,8 +135,8 @@ def buscar_especificaciones():
                (SELECT COUNT(*) FROM fichas_tecnicas ft
                 WHERE ft.especificacion_id = et.id) AS total_fichas
         FROM especificaciones_tecnicas et
-        JOIN proveedores p ON et.proveedor_id = p.id
-        JOIN usuarios u ON et.creado_por = u.id
+        LEFT JOIN proveedores p ON et.proveedor_id = p.id
+        LEFT JOIN usuarios u ON et.creado_por = u.id
         WHERE {where_clause}
         ORDER BY et.fecha_creacion DESC
         LIMIT 200
