@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 # ============================================================
 
 OLLAMA_URL = os.environ.get('OLLAMA_URL', 'http://localhost:11434')
-OLLAMA_MODEL = os.environ.get('OLLAMA_MODEL', 'llama3.2')
+OLLAMA_MODEL = os.environ.get('OLLAMA_MODEL', 'qwen2.5:7b')
 CRAWL4AI_AVAILABLE = False
 
 try:
@@ -98,12 +98,24 @@ def _buscar_crawl4ai_ollama(marca: str, modelo: str) -> list:
     if not urls:
         return []
 
-    # Crawlear las primeras 3 URLs de forma segura en el hilo de Flask
+    # Pre-calentar Ollama para evitar timeout en cold-start
+    if _ollama_disponible():
+        _warmup_ollama()
+
+    # Crawlear SOLO la primera URL para evitar saturar RAM/CPU con Chromium
     try:
-        contenido = _run_async(_crawl_urls(urls[:3]))
+        contenido = _run_async(_crawl_urls(urls[:1]))
     except Exception as e:
         logger.warning(f"Error ejecutando crawl async: {e}")
         contenido = ""
+
+    if not contenido:
+        # Intentar con la segunda URL si la primera falló
+        if len(urls) > 1:
+            try:
+                contenido = _run_async(_crawl_urls(urls[1:2]))
+            except Exception:
+                contenido = ""
 
     if not contenido:
         return []
@@ -162,34 +174,49 @@ def _ollama_disponible() -> bool:
         return False
 
 
+def _warmup_ollama():
+    """
+    Pre-carga el modelo en VRAM enviando un prompt mínimo.
+    Evita que la primera extracción real sufra cold-start timeout.
+    """
+    try:
+        requests.post(
+            f"{OLLAMA_URL}/api/generate",
+            json={
+                "model": OLLAMA_MODEL,
+                "prompt": "OK",
+                "stream": False,
+                "options": {"num_predict": 1}
+            },
+            timeout=60
+        )
+        logger.info("Ollama warmup completado")
+    except Exception as e:
+        logger.warning(f"Ollama warmup falló (no crítico): {e}")
+
+
 def _extraer_con_ollama(marca: str, modelo: str, texto: str) -> list:
     """
-    Usa Ollama para extraer características de texto web y redactarlas
-    en formato profesional (Corrección 4).
+    Usa Ollama (Qwen 2.5 7B) para extraer características de texto web y redactarlas
+    en formato estructurado profesional para el Sistema OGTI.
     """
-    prompt = f"""Analiza el siguiente texto de especificaciones técnicas sobre el producto "{marca} {modelo}" y extrae sus características reales.
+    prompt = f"""Analiza las especificaciones técnicas del producto "{marca} {modelo}".
+Extrae las características técnicas reales en este formato JSON exacto:
+{{
+  "caracteristicas": [
+    {{"nombre": "Nombre de la característica", "valor": "Valor técnico exacto"}}
+  ]
+}}
 
 REGLAS OBLIGATORIAS:
-1. Devuelve ÚNICAMENTE un arreglo JSON válido, sin ningún texto antes ni después.
+1. Devuelve ÚNICAMENTE el objeto JSON sin texto antes ni después.
 2. Cada elemento debe tener las llaves "nombre" y "valor".
-3. Copia los valores técnicos EXACTAMENTE como aparecen en el texto fuente. No inventes datos ni agregues adjetivos como 'de alta definición' o 'para uso intensivo'.
-4. EXTRAE SOLAMENTE datos que pertenezcan EXPLICITAMENTE al producto "{marca} {modelo}".
-5. NO agregues ni inventes componentes de laptop/computadora (como Procesador Intel, Memoria RAM DDR5, Tarjeta de Video) a menos que el producto sea efectivamente una computadora.
-6. IGNORA cualquier referencia a imágenes, URLs de imágenes o rutas de archivos de imagen.
-7. Máximo 10 características principales.
-8. Si el texto NO contiene información técnica específica sobre el producto '{marca} {modelo}', devuelve un arreglo vacío [].
-9. Verifica que el tipo de producto en el texto coincida con lo solicitado. Si el texto habla de un producto diferente (ej: especificaciones de impresora cuando se busca un cable de red), devuelve [].
-
-Ejemplo de estructura esperada:
-[
-  {{"nombre": "Resolución de Impresión", "valor": "4800 x 1200 dpi de alta definición"}},
-  {{"nombre": "Velocidad de Impresión", "valor": "Hasta 33 páginas por minuto en negro"}}
-]
+3. Copia los valores técnicos EXACTAMENTE como aparecen en el texto fuente sin inventar datos.
+4. Máximo 8 características principales que definan al bien.
+5. Si el texto NO contiene especificaciones técnicas sobre "{marca} {modelo}", devuelve {{"caracteristicas": []}}.
 
 TEXTO DE LA PÁGINA WEB:
-{texto[:8000]}
-
-JSON ARRAY:"""
+{texto[:3500]}"""
 
     try:
         resp = requests.post(
@@ -197,24 +224,37 @@ JSON ARRAY:"""
             json={
                 "model": OLLAMA_MODEL,
                 "prompt": prompt,
+                "format": "json",
                 "stream": False,
-                "options": {"temperature": 0.1}
+                "options": {
+                    "temperature": 0.1,
+                    "num_predict": 450
+                }
             },
-            timeout=45
+            timeout=120
         )
         if resp.status_code == 200:
-            respuesta = resp.json().get('response', '')
-            # Extraer JSON del texto de respuesta
-            match = re.search(r'\[[\s\S]*?\]', respuesta)
-            if match:
-                specs = json.loads(match.group())
+            respuesta = resp.json().get('response', '{}')
+            try:
+                data = json.loads(respuesta)
+                specs = data.get('caracteristicas', [])
                 if isinstance(specs, list) and len(specs) > 0:
-                    # Validar estructura
                     return [
-                        {'nombre': s.get('nombre', ''), 'valor': s.get('valor', '')}
+                        {'nombre': str(s.get('nombre', '')).strip(), 'valor': str(s.get('valor', '')).strip()}
                         for s in specs
                         if s.get('nombre') and s.get('valor')
-                    ][:15]
+                    ][:10]
+            except Exception:
+                # Respaldo con regex si viniera como array plano
+                match = re.search(r'\[[\s\S]*?\]', respuesta)
+                if match:
+                    specs = json.loads(match.group())
+                    if isinstance(specs, list) and len(specs) > 0:
+                        return [
+                            {'nombre': str(s.get('nombre', '')).strip(), 'valor': str(s.get('valor', '')).strip()}
+                            for s in specs
+                            if s.get('nombre') and s.get('valor')
+                        ][:10]
     except Exception as e:
         logger.warning(f"Error en Ollama: {e}")
     return []
@@ -236,6 +276,7 @@ def _buscar_web_fallback(marca: str, modelo: str) -> list:
     urls = _bing_urls(query_str)
     specs = []
     seen = set()
+    ollama_intentado = False  # Solo intentar Ollama UNA vez para evitar cascada de timeouts
 
     for url in urls[:4]:
         try:
@@ -247,16 +288,18 @@ def _buscar_web_fallback(marca: str, modelo: str) -> list:
             if resp.status_code != 200:
                 continue
 
-            # Si Ollama está disponible, usarlo para extraer specs inteligentes
-            if _ollama_disponible():
-                soup = BeautifulSoup(resp.text, 'html.parser')
-                for tag in soup(['script', 'style', 'nav', 'header', 'footer', 'noscript']):
-                    tag.decompose()
-                texto_pagina = soup.get_text(separator=' ', strip=True)
-                if len(texto_pagina) > 200:
-                    ollama_specs = _extraer_con_ollama(marca, modelo, texto_pagina[:8000])
-                    if ollama_specs:
-                        return ollama_specs
+            soup = BeautifulSoup(resp.text, 'html.parser')
+            for tag in soup(['script', 'style', 'nav', 'header', 'footer', 'noscript']):
+                tag.decompose()
+            texto_pagina = soup.get_text(separator=' ', strip=True)
+
+            # Intentar Ollama SOLO en la primera URL con contenido suficiente
+            if not ollama_intentado and _ollama_disponible() and len(texto_pagina) > 200:
+                ollama_intentado = True
+                _warmup_ollama()
+                ollama_specs = _extraer_con_ollama(marca, modelo, texto_pagina[:3500])
+                if ollama_specs:
+                    return ollama_specs
 
             # Si no hay Ollama, fallback a regex
             page_specs = _extraer_specs_de_html(resp.text)
