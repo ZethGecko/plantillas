@@ -24,18 +24,21 @@
             </p>
         </div>
         <div class="gap-row">
-            {% if ft.estado == 'FINALIZADA' %}
-            <a href="{{ url_for('fichas.descargar_documento_ft', id=ft.id) }}"
-               class="btn btn-primary">
-                📥 Descargar Word
-            </a>
-            <button type="button" class="btn btn-secondary" onclick="reabrirFicha({{ ft.id }})">
-                🔓 Reabrir para edición
+            {% if ft.estado == 'BORRADOR' %}
+            <button id="btn-edit-mode" class="btn btn-primary" onclick="activarEdicion()">
+                ✏️ Editar Borrador
             </button>
+            <div id="btn-edit-actions" class="hidden" style="display:inline-flex; gap:0.5rem;">
+                <button class="btn btn-success" onclick="guardarCambios()">💾 Guardar Cambios</button>
+                <button class="btn btn-warning" onclick="finalizarDesdeVer()">🔒 Finalizar Ficha</button>
+                <button class="btn btn-secondary" onclick="cancelarEdicion()">✗ Cancelar</button>
+            </div>
             {% endif %}
-            <a href="{{ url_for('fichas.pagina_lista') }}" class="btn btn-secondary">
-                ← Volver
-            </a>
+            {% if ft.estado == 'FINALIZADA' %}
+            <a href="{{ url_for('fichas.descargar_documento_ft', id=ft.id) }}" class="btn btn-primary">📥 Descargar Word</a>
+            <button type="button" class="btn btn-secondary" onclick="reabrirFicha({{ ft.id }})">🔓 Reabrir para edición</button>
+            {% endif %}
+            <a href="{{ url_for('fichas.pagina_lista') }}" class="btn btn-secondary">← Volver</a>
         </div>
     </div>
 
@@ -62,36 +65,36 @@
                 </div>
                 <div class="form-group">
                     <label class="form-label">Marca</label>
-                    <input type="text" class="form-control" value="{{ ft.marca or '-' }}" readonly>
+                    <input type="text" class="form-control editable-field" data-field="marca" value="{{ ft.marca or '-' }}" readonly>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Modelo</label>
-                    <input type="text" class="form-control" value="{{ ft.modelo or '-' }}" readonly>
+                    <input type="text" class="form-control editable-field" data-field="modelo" value="{{ ft.modelo or '-' }}" readonly>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Color</label>
-                    <input type="text" class="form-control" value="{{ ft.color or '-' }}" readonly>
+                    <input type="text" class="form-control editable-field" data-field="color" value="{{ ft.color or '-' }}" readonly>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Número de Serie</label>
-                    <input type="text" class="form-control" value="{{ ft.numero_serie or 'S/N (Sin Serie)' }}" readonly
+                    <input type="text" class="form-control editable-field" data-field="numero_serie" value="{{ ft.numero_serie or 'S/N (Sin Serie)' }}" readonly
                            style="font-weight:700; font-family:monospace;">
                 </div>
                 <div class="form-group">
                     <label class="form-label">Estado Físico</label>
-                    <input type="text" class="form-control" value="{{ ft.estado_fisico or '-' }}" readonly>
+                    <input type="text" class="form-control editable-field" data-field="estado_fisico" value="{{ ft.estado_fisico or '-' }}" readonly>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Nombre de Carta de Almacén</label>
-                    <input type="text" class="form-control" value="{{ ft.carta_levantamiento or '-' }}" readonly>
+                    <input type="text" class="form-control editable-field" data-field="carta_levantamiento" value="{{ ft.carta_levantamiento or '-' }}" readonly>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Guía de Remisión del Proveedor</label>
-                    <input type="text" class="form-control" value="{{ ft.guia_remision or '-' }}" readonly>
+                    <input type="text" class="form-control editable-field" data-field="guia_remision" value="{{ ft.guia_remision or '-' }}" readonly>
                 </div>
                 <div class="form-group full-width">
                     <label class="form-label">Observaciones</label>
-                    <textarea class="form-control" readonly>{{ ft.observaciones or '-' }}</textarea>
+                    <textarea class="form-control editable-field" data-field="observaciones" readonly>{{ ft.observaciones or '-' }}</textarea>
                 </div>
             </div>
         </div>
@@ -128,19 +131,19 @@
             <div class="form-grid">
                 <div class="form-group">
                     <label class="form-label">RUC</label>
-                    <input type="text" class="form-control" value="{{ ft.proveedor_ruc or '-' }}" readonly>
+                    <input type="text" class="form-control editable-field" data-field="proveedor_ruc" value="{{ ft.proveedor_ruc or '-' }}" readonly>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Razón Social</label>
-                    <input type="text" class="form-control" value="{{ ft.proveedor_razon or '-' }}" readonly>
+                    <input type="text" class="form-control editable-field" data-field="proveedor_razon" value="{{ ft.proveedor_razon or '-' }}" readonly>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Dirección</label>
-                    <input type="text" class="form-control" value="{{ ft.proveedor_direccion or '-' }}" readonly>
+                    <input type="text" class="form-control editable-field" data-field="proveedor_direccion" value="{{ ft.proveedor_direccion or '-' }}" readonly>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Teléfono</label>
-                    <input type="text" class="form-control" value="{{ ft.proveedor_telefono or '-' }}" readonly>
+                    <input type="text" class="form-control editable-field" data-field="proveedor_telefono" value="{{ ft.proveedor_telefono or '-' }}" readonly>
                 </div>
             </div>
         </div>
@@ -155,21 +158,25 @@
             <div class="form-grid">
                 <div class="form-group">
                     <label class="form-label">N° Orden de Compra</label>
-                    <input type="text" class="form-control" value="{{ ft.get('orden_compra') or '-' }}" readonly>
+                    <input type="text" class="form-control editable-field" data-field="orden_compra" value="{{ ft.get('orden_compra') or '-' }}" readonly>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Costo / Valor</label>
-                    <input type="text" class="form-control"
+                    <input type="text" class="form-control editable-field costo-display"
+                           data-field="costo"
+                           data-raw="{{ ft.get('costo') if ft.get('costo') is not none else '' }}"
                            value="{{ 'S/. {:.2f}'.format(ft.get('costo')) if ft.get('costo') is not none else '-' }}" readonly>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Fecha de Adquisición</label>
-                    <input type="text" class="form-control"
+                    <input type="text" class="form-control editable-field fecha-display"
+                           data-field="fecha_adquisicion"
+                           data-iso="{{ ft.get('fecha_adquisicion').strftime('%Y-%m-%d') if ft.get('fecha_adquisicion') else '' }}"
                            value="{{ ft.get('fecha_adquisicion').strftime('%d/%m/%Y') if ft.get('fecha_adquisicion') else '-' }}" readonly>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Tiempo de Garantía</label>
-                    <input type="text" class="form-control" value="{{ ft.get('garantia') or '-' }}" readonly>
+                    <input type="text" class="form-control editable-field" data-field="garantia" value="{{ ft.get('garantia') or '-' }}" readonly>
                 </div>
             </div>
         </div>
@@ -200,23 +207,61 @@
     </div>
     {% endif %}
 
-    <!-- Checklist -->
-    <div class="card">
+    <!-- Checklist — SIEMPRE visible, construido desde la ET o desde lo guardado -->
+    <div class="card" id="card-checklist">
         <div class="card-header">
             <h3 class="card-title">✅ Checklist de Verificación</h3>
         </div>
         <div class="card-body">
-            {% set cl = ft.checklist if ft.checklist is mapping else {} %}
-            <div class="checklist-grid">
-                {% for key, value in cl.items() %}
-                <div class="check-item {{ 'checked' if value }}">
-                    <input type="checkbox" {{ 'checked' if value }} disabled>
-                    <label>{{ key.replace('_', ' ').capitalize() }}</label>
+            <div id="checklist-view-mode">
+                {% set saved = ft.checklist if ft.checklist is mapping else {} %}
+                {% set chars_raw = ft.caracteristicas_especificadas if ft.caracteristicas_especificadas is iterable and ft.caracteristicas_especificadas is not string else [] %}
+                {% set chars = ft.caracteristicas_verificadas if ft.caracteristicas_verificadas is iterable and ft.caracteristicas_verificadas is not string else (chars_raw if chars_raw else []) %}
+
+                {% set checks_base = [
+                    ('marca_coincide', '¿La marca del bien recibido coincide con lo solicitado?'),
+                    ('modelo_coincide', '¿El modelo del bien recibido coincide con lo solicitado?'),
+                    ('serie_ingresada', '¿El número de serie fue verificado e ingresado correctamente?'),
+                    ('datos_proveedor_correctos', '¿Los datos del proveedor son correctos?')
+                ] %}
+
+                <div class="checklist-grid">
+                {% for key, label in checks_base %}
+                {% set checked = saved.get(key, false) %}
+                <div class="check-item {{ 'checked' if checked else 'check-item-incomplete' }}"
+                     data-checklist-key="{{ key }}"
+                     onclick="toggleCheckItemView(this)">
+                    <input type="checkbox" {{ 'checked' if checked }}>
+                    <label>{{ label }}</label>
                 </div>
                 {% endfor %}
-                {% if not cl %}
-                <p class="text-muted text-sm">Sin checklist registrado</p>
+
+                {% if chars %}
+                <div class="checklist-title" style="grid-column: 1 / -1; margin-top: 0.4rem;">
+                    📋 Características Técnicas de la ET
+                </div>
+                {% for c in chars %}
+                {% set idx = loop.index0 %}
+                {% set ck = 'caract_' ~ idx %}
+                {% set cval = c.valor or c.valor_sugerido or '' %}
+                {% set checked = saved.get(ck, false) %}
+                <div class="check-item {{ 'checked' if checked else 'check-item-incomplete' }}"
+                     data-checklist-key="{{ ck }}"
+                     onclick="toggleCheckItemView(this)">
+                    <input type="checkbox" {{ 'checked' if checked }}>
+                    <label>
+                        ¿<strong>{{ c.nombre }}</strong> cumple con lo especificado?
+                        {% if cval %}<span class="text-muted text-sm">(Esperado: {{ cval }})</span>{% endif %}
+                    </label>
+                </div>
+                {% endfor %}
                 {% endif %}
+                </div>
+            </div>
+
+            <!-- Modo edición: checklist dinámico (oculto hasta pulsar Editar) -->
+            <div id="checklist-edit-mode" class="hidden">
+                <div id="checklist-caracteristicas-inline"></div>
             </div>
         </div>
     </div>
@@ -260,6 +305,12 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='js/ficha.js') }}"></script>
+<script>
+window.FT_ID = {{ ft.id }};
+window.FT_CHARACTERISTICS = {{ ft.caracteristicas_especificadas | tojson | safe if ft.caracteristicas_especificadas else '[]' }};
+window.FT_CHECKLIST = {{ (ft.checklist | tojson | safe) if ft.checklist else '{}' }};
+</script>
 <script>
 async function reabrirFicha(fichaId) {
     const ok = await showConfirm(
@@ -268,7 +319,6 @@ async function reabrirFicha(fichaId) {
         { confirmText: 'Sí, reabrir', type: 'warning', icon: '🔓' }
     );
     if (!ok) return;
-
     try {
         const resp = await fetch(`/api/fichas/${fichaId}/reabrir`, { method: 'POST' });
         const data = await resp.json();
@@ -282,5 +332,229 @@ async function reabrirFicha(fichaId) {
         showToast('Error de conexión', 'error');
     }
 }
+
+let editMode = false;
+
+function _safeJson(v, fallback) {
+    if (typeof v === 'string') {
+        try { return JSON.parse(v); } catch (e) { return fallback; }
+    }
+    return v || fallback;
+}
+
+// Toggle directo en modo vista (cambia clase sin disparar actualizarChecklist del formulario)
+function toggleCheckItemView(itemEl) {
+    if (editMode) return;
+    const input = itemEl.querySelector('input[type="checkbox"]');
+    if (!input) return;
+
+    input.checked = !input.checked;
+    if (input.checked) {
+        itemEl.classList.remove('check-item-incomplete');
+        itemEl.classList.add('checked');
+    } else {
+        itemEl.classList.remove('checked');
+        itemEl.classList.add('check-item-incomplete');
+    }
+}
+
+// Sincroniza el DOM del checklist de vista con el objeto FT_CHECKLIST guardado
+function sincronizarChecklistVista() {
+    const saved = _safeJson(window.FT_CHECKLIST, {});
+    document.querySelectorAll('#checklist-view-mode .check-item').forEach(item => {
+        const key = item.dataset.checklistKey;
+        const input = item.querySelector('input[type="checkbox"]');
+        if (!key || !input) return;
+        const checked = !!saved[key];
+        input.checked = checked;
+        item.classList.toggle('checked', checked);
+        item.classList.toggle('check-item-incomplete', !checked);
+    });
+}
+
+function activarEdicion() {
+    editMode = true;
+
+    // Capturar marcas hechas en modo vista y fusionarlas con lo guardado
+    const merged = { ..._safeJson(window.FT_CHECKLIST, {}) };
+    document.querySelectorAll('#checklist-view-mode .check-item').forEach(item => {
+        const key = item.dataset.checklistKey;
+        const input = item.querySelector('input[type="checkbox"]');
+        if (key && input) merged[key] = input.checked;
+    });
+    window.FT_CHECKLIST = merged;
+
+    document.getElementById('btn-edit-mode').classList.add('hidden');
+    document.getElementById('btn-edit-actions').classList.remove('hidden');
+    document.querySelectorAll('.editable-field').forEach(f => f.removeAttribute('readonly'));
+
+    const costoField = document.querySelector('.costo-display');
+    if (costoField) {
+        costoField.value = costoField.dataset.raw || '';
+        costoField.type = 'number';
+        costoField.step = '0.01';
+    }
+
+    const fechaField = document.querySelector('.fecha-display');
+    if (fechaField) {
+        fechaField.value = fechaField.dataset.iso || '';
+        fechaField.type = 'date';
+    }
+
+    // Ocultar vista, mostrar contenedor dinámico del formulario
+    document.getElementById('checklist-view-mode').classList.add('hidden');
+    document.getElementById('checklist-edit-mode').classList.remove('hidden');
+
+    const rawChars = window.FT_CHARACTERISTICS;
+    const chars = _safeJson(rawChars, []);
+    if (typeof generarChecklistDinamico === 'function') {
+        generarChecklistDinamico(chars);
+    }
+
+    // Pre-marcar con el checklist fusionado
+    const savedChecklist = _safeJson(window.FT_CHECKLIST, {});
+    Object.entries(savedChecklist).forEach(([key, checked]) => {
+        const chk = document.getElementById(`chk-${key}`);
+        if (chk) chk.checked = !!checked;
+    });
+    if (typeof actualizarChecklist === 'function') {
+        actualizarChecklist();
+    }
+}
+
+function cancelarEdicion() {
+    window.location.reload();
+}
+
+async function guardarCambios() {
+    const data = {};
+
+    document.querySelectorAll('.editable-field').forEach(field => {
+        const campo = field.dataset.field;
+        if (!campo) return;
+        let value = field.value;
+        data[campo] = (value === '-') ? null : value;
+    });
+
+    const costoField = document.querySelector('.costo-display');
+    if (costoField) {
+        const v = costoField.value.trim();
+        data.costo = v ? parseFloat(v) : null;
+    }
+
+    const fechaField = document.querySelector('.fecha-display');
+    if (fechaField) {
+        data.fecha_adquisicion = fechaField.value.trim() || null;
+    }
+
+    // Checklist: si estamos en modo edición usar recopilarChecklist(),
+    // si estamos en modo vista leer directamente del DOM de vista
+    let checklist = {};
+    if (editMode && typeof recopilarChecklist === 'function') {
+        checklist = recopilarChecklist();
+    } else {
+        document.querySelectorAll('#checklist-view-mode .check-item').forEach(item => {
+            const key = item.dataset.checklistKey;
+            const input = item.querySelector('input[type="checkbox"]');
+            if (key && input) checklist[key] = input.checked;
+        });
+    }
+    data.checklist = checklist;
+
+    try {
+        const resp = await fetch(`/api/fichas/${window.FT_ID}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data)
+        });
+        if (resp.ok) {
+            showToast('Cambios guardados correctamente', 'success');
+            window.location.reload();
+        } else {
+            const err = await resp.json();
+            showToast(err.error || 'Error al guardar cambios', 'error');
+        }
+    } catch (e) {
+        showToast('Error de conexión', 'error');
+    }
+}
+
+async function finalizarDesdeVer() {
+    // Recolectar checklist actual del DOM (vista o edición)
+    let checklist = {};
+    if (editMode && typeof recopilarChecklist === 'function') {
+        checklist = recopilarChecklist();
+    } else {
+        document.querySelectorAll('#checklist-view-mode .check-item').forEach(item => {
+            const key = item.dataset.checklistKey;
+            const input = item.querySelector('input[type="checkbox"]');
+            if (key && input) checklist[key] = input.checked;
+        });
+    }
+
+    const faltantes = Object.entries(checklist)
+        .filter(([_, v]) => !v)
+        .map(([k, _]) => k);
+
+    if (faltantes.length > 0) {
+        const nombres = faltantes.map(k =>
+            k.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())
+        );
+        showToast(`Faltan marcar: ${nombres.join(', ')}`, 'warning', 5000);
+
+        const primerId = `#check-item-${faltantes[0]}`;
+        const card = document.getElementById('card-checklist');
+        const el = document.querySelector(primerId);
+        if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else if (card) {
+            card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        document.querySelectorAll('#checklist-view-mode .check-item').forEach(item => {
+            const key = item.dataset.checklistKey;
+            const input = item.querySelector('input[type="checkbox"]');
+            if (key && input && !input.checked) {
+                item.classList.add('check-item-incomplete');
+            }
+        });
+
+        if (!editMode) {
+            activarEdicion();
+        }
+        return;
+    }
+
+    const ok = await showConfirm(
+        'Finalizar Ficha Técnica',
+        '¿Está seguro de finalizar esta ficha?',
+        { confirmText: 'Sí, finalizar', type: 'warning', icon: '🔒' }
+    );
+    if (!ok) return;
+
+    try {
+        const resp = await fetch(`/api/fichas/${window.FT_ID}/finalizar`, { method: 'POST' });
+        const data = await resp.json();
+        if (resp.ok) {
+            showToast(data.message || 'Ficha finalizada correctamente', 'success');
+            setTimeout(() => window.location.reload(), 800);
+        } else {
+            showToast(data.error || 'Error al finalizar', 'error');
+        }
+    } catch (e) {
+        showToast('Error de conexión', 'error');
+    }
+}
+
+// Al cargar, sincronizar clases con lo guardado y marcar incompletos en rojo
+document.addEventListener('DOMContentLoaded', function() {
+    sincronizarChecklistVista();
+    document.querySelectorAll('#checklist-view-mode .check-item').forEach(item => {
+        const input = item.querySelector('input[type="checkbox"]');
+        if (input && !input.checked) {
+            item.classList.add('check-item-incomplete');
+        }
+    });
+});
 </script>
 {% endblock %}

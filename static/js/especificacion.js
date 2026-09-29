@@ -266,7 +266,7 @@ function cargarCaracteristicas() {
 function agregarCaracteristica() {
     const list = document.getElementById('caracteristicas-list');
     const idx = list.children.length;
-    list.innerHTML += `
+    list.insertAdjacentHTML('beforeend', `
         <div class="char-row" data-idx="${idx}">
             <input type="text" class="form-control" style="max-width:160px;"
                    placeholder="Nombre" id="char-nombre-${idx}">
@@ -274,7 +274,7 @@ function agregarCaracteristica() {
                    placeholder="Valor" id="char-valor-${idx}">
             <button class="btn btn-danger btn-sm" onclick="this.parentElement.remove()">✕</button>
         </div>
-    `;
+    `);
 }
 
 function guardarItem() {

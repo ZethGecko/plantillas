@@ -5,8 +5,8 @@
 <div class="main">
     <div class="page-header">
         <div>
-            <h2>📄 Nueva Ficha Técnica</h2>
-            <p>Registre los datos del bien recibido, verifique el checklist y finalice</p>
+            <h2>📄 {% if ficha %}Editar{% else %}Nueva{% endif %} Ficha Técnica</h2>
+            <p>{% if ficha %}Modifique los datos del borrador y finalice cuando esté listo{% else %}Registre los datos del bien recibido, verifique el checklist y finalice{% endif %}</p>
         </div>
         <a href="{{ url_for('fichas.pagina_lista') }}" class="btn btn-secondary">
             ← Volver al listado
@@ -32,7 +32,7 @@
                 </div>
                 <div class="form-group">
                     <label class="form-label">Ítem (Bien) <span class="req">*</span></label>
-                    <select id="item-selector" class="form-control" onchange="cargarDatosItem()">
+                    <select id="item-selector" onchange="cargarDatosItem()">
                         <option value="">— Primero seleccione una ET —</option>
                     </select>
                 </div>
@@ -335,6 +335,7 @@
 <script src="{{ url_for('static', filename='js/util.js') }}"></script>
 <script src="{{ url_for('static', filename='js/ficha.js') }}?v={{ range(1, 100000) | random }}"></script>
 <script>
+    window.FICHA_EXISTENTE = {{ ficha | tojson | safe if ficha else 'null' }};
     if (typeof cargarETsFinalizadas === 'function') {
         cargarETsFinalizadas();
     }

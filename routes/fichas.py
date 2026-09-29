@@ -188,6 +188,82 @@ def pagina_nueva():
     return render_template('ficha_form.html', ficha=None)
 
 
+@fichas_bp.route('/api/fichas/<int:id>', methods=['GET'])
+@login_required
+def obtener_ficha(id):
+    """Devuelve los datos de una Ficha Técnica en JSON para edición."""
+    ft = query(
+        """
+        SELECT ft.*,
+               ie.descripcion AS bien_descripcion,
+               ie.caracteristicas AS caracteristicas_especificadas,
+               tb.nombre AS tipo_bien_nombre,
+               et.numero_pedido, et.fecha_pedido, et.centro_costo,
+               et.anio_fiscal, et.finalidad_publica,
+               et.denominacion_adquisicion,
+               r.nombre AS responsable_nombre, r.cargo AS responsable_cargo,
+               r.telefono AS responsable_telefono, r.direccion AS responsable_direccion,
+               r.correo AS responsable_correo,
+               d.nombre AS dependencia_nombre, d.edificio AS edificio_nombre,
+               u.nombre_completo AS creado_por_nombre,
+               uf.nombre_completo AS finalizado_por_nombre
+        FROM fichas_tecnicas ft
+        JOIN items_especificacion ie ON ft.item_id = ie.id
+        LEFT JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
+        JOIN especificaciones_tecnicas et ON ft.especificacion_id = et.id
+        LEFT JOIN responsables r ON ft.responsable_id = r.id
+        LEFT JOIN dependencias d ON r.dependencia_id = d.id
+        LEFT JOIN usuarios u ON ft.creado_por = u.id
+        LEFT JOIN usuarios uf ON ft.finalizado_por = uf.id
+        WHERE ft.id = %s
+        """,
+        (id,),
+        fetchone=True
+    )
+    if not ft:
+        return jsonify({'error': 'Ficha Técnica no encontrada'}), 404
+    return jsonify(dict(ft))
+
+
+@fichas_bp.route('/fichas/<int:id>/editar')
+@login_required
+def pagina_editar(id):
+    """Formulario para editar una Ficha Técnica en estado BORRADOR."""
+    ft = query(
+        """
+        SELECT ft.*,
+               ie.descripcion AS bien_descripcion,
+               ie.caracteristicas AS caracteristicas_especificadas,
+               tb.nombre AS tipo_bien_nombre,
+               et.numero_pedido, et.fecha_pedido, et.centro_costo,
+               et.anio_fiscal, et.finalidad_publica,
+               et.denominacion_adquisicion,
+               r.nombre AS responsable_nombre, r.cargo AS responsable_cargo,
+               r.telefono AS responsable_telefono,
+               d.nombre AS dependencia_nombre,
+               u.nombre_completo AS creado_por_nombre,
+               uf.nombre_completo AS finalizado_por_nombre
+        FROM fichas_tecnicas ft
+        JOIN items_especificacion ie ON ft.item_id = ie.id
+        LEFT JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
+        JOIN especificaciones_tecnicas et ON ft.especificacion_id = et.id
+        LEFT JOIN responsables r ON ft.responsable_id = r.id
+        LEFT JOIN dependencias d ON r.dependencia_id = d.id
+        LEFT JOIN usuarios u ON ft.creado_por = u.id
+        LEFT JOIN usuarios uf ON ft.finalizado_por = uf.id
+        WHERE ft.id = %s
+        """,
+        (id,),
+        fetchone=True
+    )
+    if not ft:
+        return "Ficha Técnica no encontrada", 404
+    if ft['estado'] != 'BORRADOR':
+        return "Solo se pueden editar fichas en estado BORRADOR", 400
+
+    return render_template('ficha_form.html', ficha=ft)
+
+
 @fichas_bp.route('/fichas/<int:id>')
 @login_required
 def pagina_ver(id):
@@ -532,6 +608,18 @@ def actualizar_ficha(id):
             f"UPDATE fichas_tecnicas SET {', '.join(sets)} WHERE id = %s",
             tuple(params)
         )
+
+        if 'caracteristicas_verificadas' in data:
+            try:
+                chars = data.get('caracteristicas_verificadas', [])
+                if isinstance(chars, str):
+                    chars = json.loads(chars)
+                marca = data.get('marca') or (ft.get('marca') if ft else '')
+                modelo = data.get('modelo') or (ft.get('modelo') if ft else '')
+                _actualizar_catalogo_modelo(marca, modelo, chars)
+            except Exception as e:
+                print(f"Error actualizando catalogo_modelos en edicion: {e}")
+
         return jsonify({'message': 'Ficha actualizada correctamente'})
 
     except IntegrityError as e:

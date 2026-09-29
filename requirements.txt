@@ -10,11 +10,8 @@ beautifulsoup4>=4.12.0
 
 
 # 1. Instalar Ollama en Linux
-curl -fsSL https://ollama.com/install.sh | sh
 
 # 2. Descargar el modelo liviano recomendando (llama3.2)
-ollama pull llama3.2
 
 # 3. Iniciar el servicio local
-ollama serve
 

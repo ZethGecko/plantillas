@@ -24,7 +24,6 @@ function initFichaForm() {
     cargarResponsables();
     cargarProveedoresFT();
 
-    // Listener para buscar plantilla automáticamente al ingresar marca y modelo
     const marcaEl = document.getElementById('ft-marca');
     const modeloEl = document.getElementById('ft-modelo');
     if (marcaEl && modeloEl) {
@@ -40,25 +39,29 @@ if (document.readyState === 'loading') {
     initFichaForm();
 }
 
+if (window.FICHA_EXISTENTE && window.FICHA_EXISTENTE.id) {
+    setTimeout(() => cargarFichaExistente(window.FICHA_EXISTENTE), 0);
+}
+
 // ============================================================
 // Cargar ETs finalizadas
 // ============================================================
 
 function cargarETsFinalizadas() {
     const sel = document.getElementById('et-selector');
-    if (!sel) return;
+    if (!sel) return Promise.resolve([]);
 
     const params = new URLSearchParams(window.location.search);
     const targetEtId = params.get('et_id') || sel.value;
 
-    fetch('/api/especificaciones/finalizadas?_t=' + Date.now())
+    return fetch('/api/especificaciones/finalizadas?_t=' + Date.now())
         .then(r => r.json())
         .then(data => {
             sel.innerHTML = '<option value="">— Seleccione una Especificación Técnica —</option>';
 
             if (!Array.isArray(data)) {
                 console.error('La respuesta de ETs no es una lista:', data);
-                return;
+                return [];
             }
 
             if (data.length === 0) {
@@ -66,7 +69,7 @@ function cargarETsFinalizadas() {
                 opt.value = '';
                 opt.textContent = '⚠️ No hay Especificaciones Técnicas registradas';
                 sel.appendChild(opt);
-                return;
+                return [];
             }
 
             data.forEach(et => {
@@ -81,11 +84,13 @@ function cargarETsFinalizadas() {
 
             if (targetEtId) {
                 sel.value = String(targetEtId);
-                cargarItemsET();
             }
+
+            return data;
         })
         .catch(err => {
             console.error('Error al cargar especificaciones técnicas:', err);
+            return [];
         });
 }
 
@@ -117,6 +122,11 @@ function cargarItemsET() {
                 opt.dataset.item = JSON.stringify(item);
                 itemSel.appendChild(opt);
             });
+
+            if (window.FICHA_EXISTENTE && window.FICHA_EXISTENTE.item_id) {
+                itemSel.value = String(window.FICHA_EXISTENTE.item_id);
+                cargarDatosItem();
+            }
         })
         .catch(err => {
             console.error('Error al cargar ítems de la ET:', err);
@@ -131,6 +141,52 @@ function cargarDatosItem() {
 
     itemSeleccionado = JSON.parse(selectedOpt.dataset.item);
     const etId = document.getElementById('et-selector').value;
+
+    if (window.FICHA_EXISTENTE && window.FICHA_EXISTENTE.id) {
+        etSeleccionada = window.FICHA_EXISTENTE;
+
+        document.getElementById('h-pedido').value = etSeleccionada.numero_pedido || '';
+        document.getElementById('h-fecha').value = etSeleccionada.fecha_pedido || '';
+        document.getElementById('h-denominacion').value = etSeleccionada.denominacion_adquisicion || '';
+
+        if (etSeleccionada.proveedor_id) {
+            const provSel = document.getElementById('ft-proveedor-id');
+            if (provSel) {
+                provSel.value = etSeleccionada.proveedor_id;
+                cargarDatosProveedor();
+            }
+        }
+
+        document.getElementById('paso-datos-heredados').classList.remove('hidden');
+        document.getElementById('paso-datos-manuales').classList.remove('hidden');
+        document.getElementById('paso-caracteristicas').classList.remove('hidden');
+        document.getElementById('paso-adquisicion').classList.remove('hidden');
+        document.getElementById('paso-acciones').classList.remove('hidden');
+        document.getElementById('paso-acciones').style.display = 'flex';
+
+        const cantItem = Math.round(parseFloat(itemSeleccionado.cantidad) || 1);
+        renderizarCamposSeries(cantItem, true);
+
+        const charsContainer = document.getElementById('h-caracteristicas');
+        const chars = itemSeleccionado.caracteristicas || [];
+        if (chars.length > 0) {
+            charsContainer.innerHTML = chars.map(c =>
+                `<div class="char-row">
+                    <span class="char-name">${c.nombre}:</span>
+                    <span class="char-value">${c.valor || c.valor_sugerido || '-'}</span>
+                </div>`
+            ).join('');
+        } else {
+            charsContainer.innerHTML = '<p class="text-muted text-sm">Sin características registradas</p>';
+        }
+
+        renderCaracteristicasEditables(chars);
+
+        if (itemSeleccionado && itemSeleccionado.tipo_bien_id) {
+            actualizarFormatoSerie(itemSeleccionado.tipo_bien_id);
+        }
+        return;
+    }
 
     // Cargar datos de la ET para autocompletar campos heredados
     fetch(`/api/especificaciones/finalizadas`)
@@ -209,6 +265,99 @@ function actualizarFormatoSerie(tipoBienId) {
                 }
             }
         })
+}
+
+function cargarFichaExistente(ft) {
+    fichaId = ft.id;
+    const targetEtId = String(ft.especificacion_id);
+    const targetItemId = String(ft.item_id);
+
+    cargarETsFinalizadas().then(() => {
+        const etSel = document.getElementById('et-selector');
+        const itemSel = document.getElementById('item-selector');
+
+        if (etSel) etSel.value = targetEtId;
+        if (itemSel) itemSel.innerHTML = '<option value="">— Cargando ítems...</option>';
+
+        fetch(`/api/especificaciones/${encodeURIComponent(targetEtId)}/items?_t=` + Date.now())
+            .then(r => r.json())
+            .then(items => {
+                if (!itemSel) return;
+                itemSel.innerHTML = '<option value="">— Seleccione un ítem —</option>';
+                if (!Array.isArray(items) || items.length === 0) {
+                    const opt = document.createElement('option');
+                    opt.value = '';
+                    opt.textContent = '⚠️ No hay ítems en esta ET';
+                    itemSel.appendChild(opt);
+                    return;
+                }
+                items.forEach(item => {
+                    const opt = document.createElement('option');
+                    opt.value = item.id;
+                    const tipoNombre = item.tipo_bien_nombre ? item.tipo_bien_nombre : 'Bien';
+                    opt.textContent = `${tipoNombre}: ${item.descripcion} (Cant: ${item.cantidad})`;
+                    opt.dataset.item = JSON.stringify(item);
+                    itemSel.appendChild(opt);
+                });
+                itemSel.value = targetItemId;
+                cargarDatosItem();
+                setTimeout(() => aplicarDatosFicha(ft), 0);
+            })
+            .catch(err => {
+                console.error('Error cargando ítems de ET para edición:', err);
+            });
+    });
+}
+
+function aplicarDatosFicha(ft) {
+    const setVal = (id, val) => {
+        const el = document.getElementById(id);
+        if (el && val != null && val !== '') el.value = val;
+    };
+
+    setVal('ft-marca', ft.marca);
+    setVal('ft-modelo', ft.modelo);
+    setVal('ft-color', ft.color);
+    setVal('ft-carta', ft.carta_levantamiento);
+    setVal('ft-guia-remision', ft.guia_remision);
+    setVal('ft-responsable', ft.responsable_id);
+    setVal('ft-proveedor-ruc', ft.proveedor_ruc);
+    setVal('ft-proveedor-nombre', ft.proveedor_razon);
+    setVal('ft-proveedor-dir', ft.proveedor_direccion);
+    setVal('ft-proveedor-tel', ft.proveedor_telefono);
+    setVal('ft-proveedor-correo', ft.proveedor_correo);
+    setVal('ft-observaciones', ft.observaciones);
+    setVal('ft-orden-compra', ft.orden_compra);
+    setVal('ft-costo', ft.costo);
+    setVal('ft-fecha-adquisicion', ft.fecha_adquisicion);
+    setVal('ft-garantia', ft.garantia);
+
+    const provIdEl = document.getElementById('ft-proveedor-id');
+    if (provIdEl && ft.proveedor_id) provIdEl.value = String(ft.proveedor_id);
+
+    document.getElementById('paso-datos-heredados').classList.remove('hidden');
+    document.getElementById('paso-datos-manuales').classList.remove('hidden');
+    document.getElementById('paso-caracteristicas').classList.remove('hidden');
+    document.getElementById('paso-adquisicion').classList.remove('hidden');
+    document.getElementById('paso-acciones').classList.remove('hidden');
+    document.getElementById('paso-acciones').style.display = 'flex';
+
+    const chars = ft.caracteristicas_verificadas || ft.caracteristicas_especificadas || [];
+    if (typeof chars === 'string') {
+        try { chars = JSON.parse(chars); } catch (e) { chars = []; }
+    }
+    renderCaracteristicasEditables(Array.isArray(chars) ? chars : []);
+
+    const checklist = ft.checklist || {};
+    if (typeof checklist === 'string') {
+        try { window.__checklistData = JSON.parse(checklist); } catch (e) { window.__checklistData = checklist; }
+    } else {
+        window.__checklistData = checklist;
+    }
+    generarChecklistDinamico(chars);
+
+    const btnGuardar = document.getElementById('btn-guardar-ft');
+    if (btnGuardar) btnGuardar.textContent = '🔄 Actualizar Borrador';
 }
 
 // ============================================================
@@ -479,8 +628,10 @@ function actualizarChecklist() {
 // ============================================================
 
 function guardarFicha() {
-    const etId = document.getElementById('et-selector').value;
-    const itemId = document.getElementById('item-selector').value;
+    const etSel = document.getElementById('et-selector');
+    const itemSel = document.getElementById('item-selector');
+    const etId = etSel ? etSel.value : '';
+    const itemId = itemSel ? itemSel.value : '';
 
     if (!etId || !itemId) {
         showToast('Seleccione una Especificación Técnica y un ítem', 'warning');
@@ -495,8 +646,8 @@ function guardarFicha() {
 
     const provIdEl = document.getElementById('ft-proveedor-id');
     const checklistData = recopilarChecklist();
-    const charsData = (recopilarCaracteristicasFT().length > 0) 
-        ? recopilarCaracteristicasFT() 
+    const charsData = (recopilarCaracteristicasFT().length > 0)
+        ? recopilarCaracteristicasFT()
         : (itemSeleccionado ? (itemSeleccionado.caracteristicas || []) : []);
 
     const body = {
@@ -525,8 +676,11 @@ function guardarFicha() {
         series: seriesVals
     };
 
-    fetch('/api/fichas/carga-masiva', {
-        method: 'POST',
+    const url = fichaId ? ('/api/fichas/' + fichaId) : '/api/fichas/carga-masiva';
+    const method = fichaId ? 'PUT' : 'POST';
+
+    fetch(url, {
+        method: method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
     })
@@ -535,6 +689,12 @@ function guardarFicha() {
         if (status >= 400) {
             showToast(data.error || 'Error al guardar', 'error');
             return;
+        }
+        if (!fichaId && data.fichas && data.fichas.length > 0) {
+            fichaId = data.fichas[0].id;
+            window.history.replaceState({}, '', '/fichas/' + fichaId + '/editar');
+            const btnGuardar = document.getElementById('btn-guardar-ft');
+            if (btnGuardar) btnGuardar.textContent = '🔄 Actualizar Borrador';
         }
         showToast(seriesVals.length > 1 ? `Se guardaron ${seriesVals.length} borradores de Ficha Técnica` : 'Ficha guardada como borrador', 'success');
     })
@@ -560,8 +720,10 @@ function recopilarChecklist() {
 // ============================================================
 
 async function finalizarFicha() {
-    const etId = document.getElementById('et-selector').value;
-    const itemId = document.getElementById('item-selector').value;
+    const etSel = document.getElementById('et-selector');
+    const itemSel = document.getElementById('item-selector');
+    const etId = etSel ? etSel.value : '';
+    const itemId = itemSel ? itemSel.value : '';
 
     if (!etId || !itemId) {
         showToast('Seleccione una Especificación Técnica y un ítem', 'warning');
@@ -630,6 +792,69 @@ async function finalizarFicha() {
     if (btnFinalizar) {
         btnFinalizar.disabled = true;
         btnFinalizar.textContent = '⏳ Finalizando...';
+    }
+
+    if (fichaId) {
+        const updateBody = {
+            marca: marca,
+            modelo: modelo,
+            color: document.getElementById('ft-color').value.trim(),
+            carta_levantamiento: document.getElementById('ft-carta').value.trim(),
+            guia_remision: document.getElementById('ft-guia-remision').value.trim(),
+            responsable_id: document.getElementById('ft-responsable').value || null,
+            proveedor_id: (provIdEl && provIdEl.value) ? parseInt(provIdEl.value) : null,
+            proveedor_razon: document.getElementById('ft-proveedor-nombre').value.trim(),
+            proveedor_direccion: document.getElementById('ft-proveedor-dir').value.trim(),
+            proveedor_telefono: document.getElementById('ft-proveedor-tel').value.trim(),
+            proveedor_correo: document.getElementById('ft-proveedor-correo').value.trim(),
+            observaciones: document.getElementById('ft-observaciones').value.trim(),
+            orden_compra: document.getElementById('ft-orden-compra').value.trim(),
+            costo: document.getElementById('ft-costo').value
+                      ? parseFloat(document.getElementById('ft-costo').value) : null,
+            fecha_adquisicion: document.getElementById('ft-fecha-adquisicion').value || null,
+            garantia: document.getElementById('ft-garantia').value.trim(),
+            caracteristicas_verificadas: charsData,
+            checklist: checklistData,
+            numero_serie: seriesVals[0] ? seriesVals[0].numero_serie : ''
+        };
+
+        fetch(`/api/fichas/${fichaId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(updateBody),
+        })
+        .then(r => {
+            if (!r.ok) throw new Error('No se pudo actualizar la ficha');
+            return fetch(`/api/fichas/${fichaId}/finalizar`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+            });
+        })
+        .then(r => r.json().then(data => ({ status: r.status, data })))
+        .then(({ status, data }) => {
+            if (status >= 400) {
+                showToast(data.error || 'Error al finalizar', 'error');
+                if (btnFinalizar) {
+                    btnFinalizar.disabled = false;
+                    btnFinalizar.textContent = '🔒 Finalizar Ficha Técnica';
+                }
+                return;
+            }
+
+            showToast(`Ficha Técnica finalizada — N° ${data.numero_correlativo}`, 'success', 6000);
+
+            setTimeout(() => {
+                window.location.href = `/fichas/${fichaId}`;
+            }, 1200);
+        })
+        .catch(err => {
+            if (btnFinalizar) {
+                btnFinalizar.disabled = false;
+                btnFinalizar.textContent = '🔒 Finalizar Ficha Técnica';
+            }
+            showToast('Error de conexión al finalizar', 'error');
+        });
+        return;
     }
 
     fetch('/api/fichas/carga-masiva', {
@@ -1053,7 +1278,10 @@ function renderCaracteristicasEditables(chars, origenInfo) {
             <div class="char-edit-row" id="char-row-${idx}">
                 <input type="text" class="form-control char-edit-nombre" value="${nombre}" placeholder="Característica (ej: Procesador)">
                 <input type="text" class="form-control char-edit-valor" value="${valor}" placeholder="Especificación / Detalle">
-                <button type="button" class="btn-remove-char" onclick="this.closest('.char-edit-row').remove()" title="Eliminar característica">✕</button>
+                <div class="char-edit-actions">
+                    <button type="button" class="btn-check-char" onclick="aprobarCaracteristicaFT(${idx})" title="Aprobar">✓</button>
+                    <button type="button" class="btn-remove-char" onclick="this.closest('.char-edit-row').remove()" title="Eliminar característica">✕</button>
+                </div>
             </div>`;
     });
     html += '</div>';
@@ -1087,7 +1315,10 @@ function agregarFilaCaracteristica(nombre = '', valor = '') {
     row.innerHTML = `
         <input type="text" class="form-control char-edit-nombre" value="${n}" placeholder="Característica (ej: Procesador)">
         <input type="text" class="form-control char-edit-valor" value="${v}" placeholder="Especificación / Detalle">
-        <button type="button" class="btn-remove-char" onclick="this.closest('.char-edit-row').remove()" title="Eliminar característica">✕</button>
+        <div class="char-edit-actions">
+            <button type="button" class="btn-check-char" onclick="aprobarCaracteristicaFT(${idx})" title="Aprobar">✓</button>
+            <button type="button" class="btn-remove-char" onclick="this.closest('.char-edit-row').remove()" title="Eliminar característica">✕</button>
+        </div>
     `;
     grid.appendChild(row);
     if (!nombre) row.querySelector('.char-edit-nombre').focus();
@@ -1096,6 +1327,17 @@ function agregarFilaCaracteristica(nombre = '', valor = '') {
 function quitarCaracteristicaFT(idx) {
     const row = document.getElementById(`char-row-${idx}`);
     if (row) row.remove();
+}
+
+function aprobarCaracteristicaFT(idx) {
+    const row = document.getElementById(`char-row-${idx}`);
+    if (row) {
+        row.classList.add('char-edit-row-aprobada');
+        const actions = row.querySelector('.char-edit-actions');
+        if (actions) {
+            actions.innerHTML = '<span style="color:green;font-size:0.8rem;">✓ Aprobado</span>';
+        }
+    }
 }
 
 // ============================================================
@@ -1187,16 +1429,19 @@ function renderizarCamposSeries(cant, requiereSerie = true) {
 
     if (!contenedor) return;
 
+    const serieExistente = (window.FICHA_EXISTENTE && window.FICHA_EXISTENTE.numero_serie || '').trim();
+
     if (cant > 1) {
         if (lbl) lbl.innerHTML = `Número(s) de Serie (${cant} Unidades) ${requiereSerie ? '<span class="req">*</span>' : ''}`;
         if (btnFinalizar) btnFinalizar.textContent = `🔒 Finalizar ${cant} Fichas Técnicas`;
 
         let html = '';
         for (let i = 1; i <= cant; i++) {
+            const val = i === 1 ? serieExistente : '';
             html += `
                 <div class="form-group" style="margin-bottom: 0;">
                     <label class="text-sm font-semibold" style="display:block; margin-bottom: 0.25rem; font-size: 0.825rem; color: var(--text-color, #374151);">Unidad #${i} ${requiereSerie ? '<span class="req">*</span>' : ''}</label>
-                    <input type="text" class="form-control ft-serie-input" data-index="${i}"
+                    <input type="text" class="form-control ft-serie-input" data-index="${i}" value="${val}"
                            placeholder="${requiereSerie ? 'Ej: ADV1253S20512603...' : 'Opcional / Cod. Patrimonial'}">
                 </div>
             `;
@@ -1207,7 +1452,7 @@ function renderizarCamposSeries(cant, requiereSerie = true) {
         if (btnFinalizar) btnFinalizar.textContent = `🔒 Finalizar Ficha Técnica`;
 
         contenedor.innerHTML = `
-            <input type="text" id="ft-serie" class="form-control ft-serie-input"
+            <input type="text" id="ft-serie" class="form-control ft-serie-input" value="${serieExistente}"
                    placeholder="${requiereSerie ? 'Ej: ADV1253S205126030423' : 'Opcional o Código Patrimonial'}"
                    oninput="validarSerieAjax()">
         `;

@@ -506,12 +506,29 @@ def _escribir_caracteristicas_tituladas(doc, titulo, chars, items=None):
             nombre = c.get('nombre', '')
             valor = c.get('valor', c.get('valor_sugerido', ''))
             if nombre:
-                lineas.append(f"{nombre}: {valor}")
-        cuerpo = '\n'.join(lineas) if lineas else 'Sin características registradas.'
+                lineas.append((nombre, valor))
 
-        r_cuer = actual.add_run('\n' + cuerpo)
-        r_cuer.bold = False
-        _aplicar_fuente_institucional(r_cuer)
+        if not lineas:
+            r_info = actual.add_run('\nSin características registradas.')
+            r_info.bold = False
+            _aplicar_fuente_institucional(r_info)
+        else:
+            actual.add_run('\n')
+            primer_parrafo = actual
+            for idx, (nombre, valor) in enumerate(lineas):
+                texto_linea = f"• {nombre}: {valor}"
+                if idx == 0:
+                    p = primer_parrafo
+                else:
+                    p = _clonar_parrafo_despues(primer_parrafo if idx == 1 else p)
+                    if p is None:
+                        break
+                for r in list(p.runs):
+                    r._element.getparent().remove(r._element)
+                run_linea = p.add_run(texto_linea)
+                run_linea.bold = False
+                _aplicar_fuente_institucional(run_linea)
+                p.alignment = WD_ALIGN_PARAGRAPH.LEFT
 
         # Texto siempre a la izquierda
         actual.alignment = WD_ALIGN_PARAGRAPH.LEFT

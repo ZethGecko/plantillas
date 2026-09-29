@@ -368,6 +368,13 @@ select.form-control { cursor: pointer; }
   background: var(--green-50);
   border-color: var(--green-500);
 }
+.check-item-incomplete {
+  background: #fff5f5;
+  border-color: #fca5a5;
+}
+.check-item-incomplete label {
+  color: #b91c1c;
+}
 .check-item input[type="checkbox"] {
   width: 17px; height: 17px; margin-top: 2px;
   cursor: pointer; accent-color: var(--green-700);
@@ -744,6 +751,11 @@ select.form-control { cursor: pointer; }
   min-width: 0;
   box-sizing: border-box;
 }
+.char-edit-row .char-edit-actions {
+  display: flex;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
 .char-edit-row-et {
   background: #f0fdf4;
   border-radius: 4px;
@@ -961,6 +973,22 @@ select.form-control { cursor: pointer; }
   border-radius: 4px;
   transition: all 0.15s;
   flex-shrink: 0;
+}
+.char-edit-row .btn-check-char {
+  background: none;
+  border: 1px solid transparent;
+  color: #94a3b8;
+  font-size: 0.95rem;
+  cursor: pointer;
+  padding: 0.35rem 0.6rem;
+  border-radius: 4px;
+  transition: all 0.15s;
+  flex-shrink: 0;
+}
+.char-edit-row .btn-check-char:hover {
+  background: #d1fae5;
+  border-color: #a7f3d0;
+  color: #059669;
 }
 .char-edit-row .btn-remove-char:hover {
   background: #fee2e2;
