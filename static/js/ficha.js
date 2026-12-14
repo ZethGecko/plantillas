@@ -16,6 +16,58 @@ let sugerenciaTimeout = null;
 let proveedoresCache = [];
 
 // ============================================================
+// Fetch con timeout (evita peticiones colgadas indefinidamente)
+// ============================================================
+const FETCH_TIMEOUT_MS = 15000;
+const FETCH_TIMEOUT_OCR_MS = 300000; // 5 minutos para OCR
+
+function obtenerCsrfToken() {
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    return meta ? meta.getAttribute('content') : '';
+}
+
+function fetchConTimeout(url, opciones = {}) {
+    const controller = new AbortController();
+    const esOCR = url.includes('/ocr-procesar') || url.includes('/crear-desde-ocr');
+    const timeoutMs = esOCR ? FETCH_TIMEOUT_OCR_MS : FETCH_TIMEOUT_MS;
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+    const metodo = (opciones.method || 'GET').toUpperCase();
+    const esMutativo = ['POST', 'PUT', 'DELETE', 'PATCH'].includes(metodo);
+
+    const headers = {
+        ...(opciones.headers || {}),
+    };
+    if (esMutativo) {
+        const token = obtenerCsrfToken();
+        if (token) {
+            headers['X-CSRF-Token'] = token;
+        }
+    }
+
+    const fetchOpciones = {
+        ...opciones,
+        headers,
+        signal: opciones.signal || controller.signal,
+    };
+
+    return fetch(url, fetchOpciones)
+        .then(respuesta => {
+            clearTimeout(timeoutId);
+            return respuesta;
+        })
+        .catch(error => {
+            clearTimeout(timeoutId);
+            if (error.name === 'AbortError') {
+                const err = new Error('La petición tardó demasiado tiempo y se canceló (timeout).');
+                err.name = 'TimeoutError';
+                throw err;
+            }
+            throw error;
+        });
+}
+
+// ============================================================
 // Inicialización
 // ============================================================
 
@@ -52,7 +104,8 @@ function cargarETsFinalizadas() {
     if (!sel) return Promise.resolve([]);
 
     const params = new URLSearchParams(window.location.search);
-    const targetEtId = params.get('et_id') || sel.value;
+    const urlEtId = params.get('et_id');
+    const targetEtId = urlEtId || sel.value;
 
     return fetch('/api/especificaciones/finalizadas?_t=' + Date.now())
         .then(r => r.json())
@@ -86,6 +139,10 @@ function cargarETsFinalizadas() {
                 sel.value = String(targetEtId);
             }
 
+            if (urlEtId && typeof cargarItemsET === 'function') {
+                cargarItemsET();
+            }
+
             return data;
         })
         .catch(err => {
@@ -97,6 +154,14 @@ function cargarETsFinalizadas() {
 function cargarItemsET() {
     const etId = document.getElementById('et-selector').value;
     const itemSel = document.getElementById('item-selector');
+    const ocrAlt = document.getElementById('paso-ocr-alternativo');
+
+    // Ocultar OCR cuando se selecciona una ET, mostrar cuando no hay ET
+    if (etId) {
+        if (ocrAlt) ocrAlt.style.display = 'none';
+    } else {
+        if (ocrAlt) ocrAlt.style.display = 'block';
+    }
 
     if (!etId) {
         itemSel.innerHTML = '<option value="">— Primero seleccione una ET —</option>';
@@ -125,6 +190,9 @@ function cargarItemsET() {
 
             if (window.FICHA_EXISTENTE && window.FICHA_EXISTENTE.item_id) {
                 itemSel.value = String(window.FICHA_EXISTENTE.item_id);
+                cargarDatosItem();
+            } else if (items.length > 0) {
+                itemSel.value = String(items[0].id);
                 cargarDatosItem();
             }
         })
@@ -168,7 +236,10 @@ function cargarDatosItem() {
         renderizarCamposSeries(cantItem, true);
 
         const charsContainer = document.getElementById('h-caracteristicas');
-        const chars = itemSeleccionado.caracteristicas || [];
+        let chars = itemSeleccionado.caracteristicas || [];
+        if (typeof chars === 'string') {
+            try { chars = JSON.parse(chars); } catch (e) { chars = []; }
+        }
         if (chars.length > 0) {
             charsContainer.innerHTML = chars.map(c =>
                 `<div class="char-row">
@@ -181,6 +252,7 @@ function cargarDatosItem() {
         }
 
         renderCaracteristicasEditables(chars);
+        renderizarComparacionETvsBien();
 
         if (itemSeleccionado && itemSeleccionado.tipo_bien_id) {
             actualizarFormatoSerie(itemSeleccionado.tipo_bien_id);
@@ -223,7 +295,10 @@ function cargarDatosItem() {
 
             // Mostrar características del ítem en datos heredados
             const charsContainer = document.getElementById('h-caracteristicas');
-            const chars = itemSeleccionado.caracteristicas || [];
+            let chars = itemSeleccionado.caracteristicas || [];
+            if (typeof chars === 'string') {
+                try { chars = JSON.parse(chars); } catch (e) { chars = []; }
+            }
             if (chars.length > 0) {
                 charsContainer.innerHTML = chars.map(c =>
                     `<div class="char-row">
@@ -237,6 +312,7 @@ function cargarDatosItem() {
 
             // Renderizar características editables
             renderCaracteristicasEditables(chars);
+            renderizarComparacionETvsBien();
 
             // Verificar si el tipo de bien exige número de serie
             if (itemSeleccionado && itemSeleccionado.tipo_bien_id) {
@@ -347,6 +423,17 @@ function aplicarDatosFicha(ft) {
         try { chars = JSON.parse(chars); } catch (e) { chars = []; }
     }
     renderCaracteristicasEditables(Array.isArray(chars) ? chars : []);
+    renderizarComparacionETvsBien();
+
+    // Auto-sugerir características desde web/catálogo si la ficha tiene marca+modelo
+    // pero no tiene características verificadas (útil al editar fichas creadas por OCR)
+    const marca = (ft.marca || '').trim();
+    const modelo = (ft.modelo || '').trim();
+    if (marca && modelo && (!chars || chars.length === 0)) {
+        setTimeout(() => {
+            verificarPlantillaExistente(false);
+        }, 800);
+    }
 
     const checklist = ft.checklist || {};
     if (typeof checklist === 'string') {
@@ -424,7 +511,7 @@ function guardarProveedor() {
         return;
     }
 
-    fetch('/api/proveedores', {
+    fetchConTimeout('/api/proveedores', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -496,7 +583,7 @@ function guardarResponsable() {
         return;
     }
 
-    fetch('/api/responsables', {
+    fetchConTimeout('/api/responsables', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -547,8 +634,519 @@ function validarSerieAjax() {
 }
 
 // ============================================================
+// OCR: Procesar PDF y autocompletar campos de la ficha
+// ============================================================
+
+let datosOCRUltimo = null;
+
+async function procesarOCRPDF() {
+    const fileInput = document.getElementById('ocr-pdf-file');
+    const btn = document.getElementById('btn-ocr-procesar');
+    const btnCrear = document.getElementById('btn-ocr-crear');
+    const status = document.getElementById('ocr-status');
+    const resultado = document.getElementById('ocr-resultado');
+    const acciones = document.getElementById('ocr-acciones');
+    const datosDetectados = document.getElementById('ocr-datos-detectados');
+
+    if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
+        showToast('Seleccione un archivo PDF primero', 'warning');
+        return;
+    }
+
+    const file = fileInput.files[0];
+    if (!file.name.toLowerCase().endsWith('.pdf')) {
+        showToast('El archivo debe ser un PDF', 'warning');
+        return;
+    }
+
+    // UI: estado de carga
+    const btnOriginalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ Procesando...';
+    btnCrear.style.display = 'none';
+    status.textContent = '';
+    resultado.style.display = 'none';
+    resultado.innerHTML = '';
+    acciones.style.display = 'none';
+    datosDetectados.innerHTML = '';
+    datosOCRUltimo = null;
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+        const resp = await fetchConTimeout('/api/fichas/ocr-procesar', {
+            method: 'POST',
+            body: formData
+        });
+
+        const data = await resp.json();
+
+        if (!resp.ok) {
+            status.textContent = '❌ ' + (data.error || 'Error al procesar');
+            status.style.color = 'var(--red-700)';
+            showToast(data.error || 'Error al procesar el PDF', 'error');
+            return;
+        }
+
+        if (!data.exito) {
+            status.textContent = '⚠️ ' + (data.mensaje || 'No se pudieron extraer datos');
+            status.style.color = 'var(--yellow-700)';
+            showToast(data.mensaje || 'OCR no extrajo datos utilizables', 'warning');
+            return;
+        }
+
+        const d = data.datos || {};
+        datosOCRUltimo = d;
+
+        // Autocompletar campos si tienen valor
+        let llenados = 0;
+
+        if (d.marca) {
+            document.getElementById('ft-marca').value = d.marca;
+            llenados++;
+        }
+        if (d.modelo) {
+            document.getElementById('ft-modelo').value = d.modelo;
+            llenados++;
+        }
+        if (d.numero_serie) {
+            document.getElementById('ft-serie').value = d.numero_serie;
+            llenados++;
+            // Disparar validación de serie duplicada después de autocompletar
+            setTimeout(() => validarSerieAjax(), 300);
+        }
+        if (d.guia_remision) {
+            document.getElementById('ft-guia-remision').value = d.guia_remision;
+            llenados++;
+        }
+        if (d.orden_compra) {
+            // Orden de compra se muestra en datos heredados si existe el campo
+            const el = document.getElementById('h-pedido');
+            if (el) el.value = d.orden_compra;
+            llenados++;
+        }
+        if (d.proveedor_ruc) {
+            document.getElementById('ft-proveedor-ruc').value = d.proveedor_ruc;
+            llenados++;
+        }
+        if (d.proveedor_razon_oficial) {
+            document.getElementById('ft-proveedor-nombre').value = d.proveedor_razon_oficial;
+            llenados++;
+        } else if (d.proveedor_razon) {
+            document.getElementById('ft-proveedor-nombre').value = d.proveedor_razon;
+            llenados++;
+        }
+        if (d.proveedor_id) {
+            const provSel = document.getElementById('ft-proveedor-id');
+            if (provSel) {
+                provSel.value = d.proveedor_id;
+                // Disparar cambio para cargar datos del proveedor
+                provSel.dispatchEvent(new Event('change'));
+            }
+        }
+        if (d.garantia) {
+            document.getElementById('ft-garantia').value = d.garantia;
+            llenados++;
+        }
+        if (d.costo) {
+            document.getElementById('ft-costo').value = d.costo.replace(/[^0-9.,]/g, '');
+            llenados++;
+        }
+
+        // Mostrar características extraídas para revisión
+        let charsHtml = '';
+        if (d.caracteristicas && d.caracteristicas.length > 0) {
+            charsHtml = '<div style="margin-top:0.5rem;"><strong>📋 Características detectadas (revisar y aprobar):</strong>';
+            d.caracteristicas.forEach((c, idx) => {
+                charsHtml += `
+                <div class="char-edit-row" id="ocr-char-${idx}" style="margin-top:0.3rem;">
+                    <input type="text" class="form-control char-edit-nombre" value="${c.nombre.replace(/"/g, '&quot;')}" placeholder="Característica">
+                    <input type="text" class="form-control char-edit-valor" value="${c.valor.replace(/"/g, '&quot;')}" placeholder="Valor">
+                    <button type="button" class="btn-check-char" onclick="this.closest('.char-edit-row').remove()" title="Eliminar">✕</button>
+                </div>`;
+            });
+            charsHtml += '</div>';
+        }
+
+        // Mensaje de resultado
+        const mensaje = data.mensaje || 'OCR completado';
+        const infoHtml = `
+            <strong>✅ ${mensaje}</strong><br>
+            Campos autocompletados: <strong>${llenados}</strong>
+            ${charsHtml ? '<br>' + charsHtml : ''}
+        `;
+        resultado.innerHTML = infoHtml;
+        resultado.style.display = 'block';
+
+        // Insertar características en el contenedor de características editables
+        if (d.caracteristicas && d.caracteristicas.length > 0) {
+            const container = document.getElementById('ft-caracteristicas-list');
+            if (container) {
+                // Insertar antes del botón de agregar característica
+                const grid = container.querySelector('.char-edit-grid');
+                if (grid) {
+                    d.caracteristicas.forEach((c, idx) => {
+                        const row = document.createElement('div');
+                        row.className = 'char-edit-row';
+                        row.id = 'ocr-char-row-' + idx;
+                        row.innerHTML = `
+                            <input type="text" class="form-control char-edit-nombre" value="${c.nombre.replace(/"/g, '&quot;')}" placeholder="Característica">
+                            <input type="text" class="form-control char-edit-valor" value="${c.valor.replace(/"/g, '&quot;')}" placeholder="Valor">
+                            <div class="char-edit-actions">
+                                <button type="button" class="btn-check-char" onclick="aprobarCaracteristicaFT(${idx + 1000})" title="Aprobar">✓</button>
+                                <button type="button" class="btn-remove-char" onclick="this.closest('.char-edit-row').remove()" title="Eliminar">✕</button>
+                            </div>
+                        `;
+                        grid.appendChild(row);
+                    });
+                }
+            }
+        }
+
+        // Mostrar datos detectados para crear ficha desde PDF
+        const camposDetectados = [];
+        if (d.marca) camposDetectados.push(`Marca: ${d.marca}`);
+        if (d.modelo) camposDetectados.push(`Modelo: ${d.modelo}`);
+        if (d.numero_serie) camposDetectados.push(`Serie: ${d.numero_serie}`);
+        if (d.orden_compra) camposDetectados.push(`Pedido: ${d.orden_compra}`);
+        if (d.proveedor_razon) camposDetectados.push(`Proveedor: ${d.proveedor_razon}`);
+        if (d.proveedor_ruc) camposDetectados.push(`RUC: ${d.proveedor_ruc}`);
+        if (d.guia_remision) camposDetectados.push(`Guía: ${d.guia_remision}`);
+        if (d.garantia) camposDetectados.push(`Garantía: ${d.garantia}`);
+        if (d.costo) camposDetectados.push(`Costo: S/. ${d.costo}`);
+
+        if (camposDetectados.length > 0) {
+            datosDetectados.innerHTML = camposDetectados.map(c => `<span style="display:inline-block; background:var(--gray-100); padding:2px 6px; border-radius:4px; margin:2px; font-size:0.75rem;">${c}</span>`).join('');
+            acciones.style.display = 'block';
+        }
+
+        // Habilitar botón "Crear Ficha desde PDF" si hay datos mínimos
+        if (d.marca || d.modelo || d.numero_serie || d.orden_compra) {
+            btnCrear.style.display = 'inline-block';
+        }
+
+        status.textContent = '✅ Datos extraídos correctamente';
+        status.style.color = 'var(--green-700)';
+        showToast(`OCR completado: ${llenados} campo(s) autocompletado(s)`, 'success', 5000);
+
+        // Sugerir características desde el catálogo si hay marca y modelo
+        if (d.marca && d.modelo) {
+            setTimeout(() => {
+                verificarPlantillaExistente(false);
+            }, 800);
+        }
+
+    } catch (err) {
+        status.textContent = '❌ Error de conexión';
+        status.style.color = 'var(--red-700)';
+        showToast('Error de conexión al procesar OCR', 'error');
+        console.error('OCR error:', err);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = btnOriginalText;
+    }
+}
+
+// ============================================================
+// OCR: Procesar PDF desde el Paso 1 (sin ET previa)
+// ============================================================
+
+let datosOCRPaso1 = null;
+
+async function procesarOCRPDFPaso1() {
+    const fileInput = document.getElementById('ocr-pdf-file-paso1');
+    const btn = document.getElementById('btn-ocr-procesar-paso1');
+    const btnCrear = document.getElementById('btn-ocr-crear-paso1');
+    const status = document.getElementById('ocr-status-paso1');
+    const resultado = document.getElementById('ocr-resultado-paso1');
+    const acciones = document.getElementById('ocr-acciones-paso1');
+    const datosDetectados = document.getElementById('ocr-datos-detectados-paso1');
+
+    if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
+        showToast('Seleccione un archivo PDF primero', 'warning');
+        return;
+    }
+
+    const file = fileInput.files[0];
+    if (!file.name.toLowerCase().endsWith('.pdf')) {
+        showToast('El archivo debe ser un PDF', 'warning');
+        return;
+    }
+
+    const btnOriginalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ Procesando...';
+    btnCrear.style.display = 'none';
+    status.textContent = '';
+    resultado.style.display = 'none';
+    resultado.innerHTML = '';
+    acciones.style.display = 'none';
+    datosDetectados.innerHTML = '';
+    datosOCRPaso1 = null;
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+        const resp = await fetchConTimeout('/api/fichas/ocr-procesar', {
+            method: 'POST',
+            body: formData
+        });
+
+        const data = await resp.json();
+
+        if (!resp.ok) {
+            status.textContent = '❌ ' + (data.error || 'Error al procesar');
+            status.style.color = 'var(--red-700)';
+            showToast(data.error || 'Error al procesar el PDF', 'error');
+            return;
+        }
+
+        if (!data.exito) {
+            status.textContent = '⚠️ ' + (data.mensaje || 'No se pudieron extraer datos');
+            status.style.color = 'var(--yellow-700)';
+            showToast(data.mensaje || 'OCR no extrajo datos utilizables', 'warning');
+            return;
+        }
+
+        const d = data.datos || {};
+        datosOCRPaso1 = d;
+
+        let llenados = 0;
+        const camposDetectados = [];
+
+        if (d.marca) {
+            document.getElementById('ft-marca').value = d.marca;
+            llenados++;
+            camposDetectados.push(`Marca: ${d.marca}`);
+        }
+        if (d.modelo) {
+            document.getElementById('ft-modelo').value = d.modelo;
+            llenados++;
+            camposDetectados.push(`Modelo: ${d.modelo}`);
+        }
+        if (d.numero_serie) {
+            document.getElementById('ft-serie').value = d.numero_serie;
+            llenados++;
+            camposDetectados.push(`Serie: ${d.numero_serie}`);
+            setTimeout(() => validarSerieAjax(), 300);
+        }
+        if (d.guia_remision) {
+            document.getElementById('ft-guia-remision').value = d.guia_remision;
+            llenados++;
+            camposDetectados.push(`Guía: ${d.guia_remision}`);
+        }
+        if (d.orden_compra) {
+            const el = document.getElementById('h-pedido');
+            if (el) el.value = d.orden_compra;
+            llenados++;
+            camposDetectados.push(`Pedido: ${d.orden_compra}`);
+        }
+        if (d.proveedor_ruc) {
+            document.getElementById('ft-proveedor-ruc').value = d.proveedor_ruc;
+            llenados++;
+            camposDetectados.push(`RUC: ${d.proveedor_ruc}`);
+        }
+        if (d.proveedor_razon_oficial) {
+            document.getElementById('ft-proveedor-nombre').value = d.proveedor_razon_oficial;
+            llenados++;
+            camposDetectados.push(`Proveedor: ${d.proveedor_razon_oficial}`);
+        } else if (d.proveedor_razon) {
+            document.getElementById('ft-proveedor-nombre').value = d.proveedor_razon;
+            llenados++;
+            camposDetectados.push(`Proveedor: ${d.proveedor_razon}`);
+        }
+        if (d.proveedor_id) {
+            const provSel = document.getElementById('ft-proveedor-id');
+            if (provSel) {
+                provSel.value = d.proveedor_id;
+                provSel.dispatchEvent(new Event('change'));
+            }
+        }
+        if (d.garantia) {
+            document.getElementById('ft-garantia').value = d.garantia;
+            llenados++;
+            camposDetectados.push(`Garantía: ${d.garantia}`);
+        }
+        if (d.costo) {
+            document.getElementById('ft-costo').value = d.costo.replace(/[^0-9.,]/g, '');
+            llenados++;
+            camposDetectados.push(`Costo: S/. ${d.costo}`);
+        }
+
+        if (camposDetectados.length > 0) {
+            datosDetectados.innerHTML = camposDetectados.map(c =>
+                `<span style="display:inline-block; background:var(--gray-100); padding:2px 6px; border-radius:4px; margin:2px; font-size:0.75rem;">${c}</span>`
+            ).join('');
+            acciones.style.display = 'block';
+        }
+
+        if (d.marca || d.modelo || d.numero_serie || d.orden_compra) {
+            btnCrear.style.display = 'inline-block';
+        }
+
+        const mensaje = data.mensaje || 'OCR completado';
+        resultado.innerHTML = `<strong>✅ ${mensaje}</strong><br>Campos autocompletados: <strong>${llenados}</strong>`;
+        resultado.style.display = 'block';
+
+        status.textContent = '✅ Datos extraídos correctamente';
+        status.style.color = 'var(--green-700)';
+        showToast(`OCR completado: ${llenados} campo(s) autocompletado(s)`, 'success', 5000);
+
+        if (d.marca && d.modelo) {
+            setTimeout(() => { verificarPlantillaExistente(false); }, 800);
+        }
+
+    } catch (err) {
+        status.textContent = '❌ Error de conexión';
+        status.style.color = 'var(--red-700)';
+        showToast('Error de conexión al procesar OCR', 'error');
+        console.error('OCR Paso1 error:', err);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = btnOriginalText;
+    }
+}
+
+// ============================================================
+// OCR: Crear Ficha Técnica desde el Paso 1 (sin ET previa)
+// ============================================================
+
+async function crearFichaDesdeOCRPaso1() {
+    const fileInput = document.getElementById('ocr-pdf-file-paso1');
+    const btn = document.getElementById('btn-ocr-crear-paso1');
+    const status = document.getElementById('ocr-status-paso1');
+
+    if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
+        showToast('Seleccione un archivo PDF primero', 'warning');
+        return;
+    }
+
+    const file = fileInput.files[0];
+
+    const btnOriginalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ Creando ficha...';
+    status.textContent = '';
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+        const resp = await fetchConTimeout('/api/fichas/crear-desde-ocr', {
+            method: 'POST',
+            body: formData
+        });
+
+        const data = await resp.json();
+
+        if (!resp.ok) {
+            status.textContent = '❌ ' + (data.error || 'Error al crear ficha');
+            status.style.color = 'var(--red-700)';
+            showToast(data.error || 'Error al crear ficha desde PDF', 'error');
+            return;
+        }
+
+        if (!data.exito) {
+            status.textContent = '⚠️ ' + (data.error || 'No se pudo crear la ficha');
+            status.style.color = 'var(--yellow-700)';
+            showToast(data.error || 'No se pudo crear la ficha desde PDF', 'error');
+            return;
+        }
+
+        showToast(data.mensaje, 'success', 5000);
+
+        setTimeout(() => {
+            if (data.redirect_url) {
+                window.location.href = data.redirect_url;
+            } else {
+                window.location.reload();
+            }
+        }, 1200);
+
+    } catch (err) {
+        status.textContent = '❌ Error de conexión';
+        status.style.color = 'var(--red-700)';
+        showToast('Error de conexión al crear ficha', 'error');
+        console.error('Crear ficha desde OCR Paso1 error:', err);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = btnOriginalText;
+    }
+}
+
+// ============================================================
 // Checklist dinámico basado en características de la ET
 // ============================================================
+// OCR: Crear Ficha Técnica directamente desde PDF (sin crear ET previamente)
+// ============================================================
+
+async function crearFichaDesdeOCR() {
+    const fileInput = document.getElementById('ocr-pdf-file');
+    const btn = document.getElementById('btn-ocr-crear');
+    const status = document.getElementById('ocr-status');
+
+    if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
+        showToast('Seleccione un archivo PDF primero', 'warning');
+        return;
+    }
+
+    const file = fileInput.files[0];
+
+    // UI: estado de carga
+    const btnOriginalText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ Creando ficha...';
+    status.textContent = '';
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+        const resp = await fetchConTimeout('/api/fichas/crear-desde-ocr', {
+            method: 'POST',
+            body: formData
+        });
+
+        const data = await resp.json();
+
+        if (!resp.ok) {
+            status.textContent = '❌ ' + (data.error || 'Error al crear ficha');
+            status.style.color = 'var(--red-700)';
+            showToast(data.error || 'Error al crear ficha desde PDF', 'error');
+            return;
+        }
+
+        if (!data.exito) {
+            status.textContent = '⚠️ ' + (data.error || 'No se pudo crear la ficha');
+            status.style.color = 'var(--yellow-700)';
+            showToast(data.error || 'No se pudo crear la ficha desde PDF', 'error');
+            return;
+        }
+
+        // Éxito: redirigir a editar la ficha creada
+        showToast(data.mensaje, 'success', 5000);
+
+        setTimeout(() => {
+            if (data.redirect_url) {
+                window.location.href = data.redirect_url;
+            } else {
+                window.location.reload();
+            }
+        }, 1200);
+
+    } catch (err) {
+        status.textContent = '❌ Error de conexión';
+        status.style.color = 'var(--red-700)';
+        showToast('Error de conexión al crear ficha', 'error');
+        console.error('Crear ficha desde OCR error:', err);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = btnOriginalText;
+    }
+}
+
 
 function generarChecklistDinamico(caracteristicas) {
     const container = document.getElementById('checklist-caracteristicas-inline');
@@ -646,9 +1244,12 @@ function guardarFicha() {
 
     const provIdEl = document.getElementById('ft-proveedor-id');
     const checklistData = recopilarChecklist();
-    const charsData = (recopilarCaracteristicasFT().length > 0)
+    let charsData = (recopilarCaracteristicasFT().length > 0)
         ? recopilarCaracteristicasFT()
         : (itemSeleccionado ? (itemSeleccionado.caracteristicas || []) : []);
+    if (typeof charsData === 'string') {
+        try { charsData = JSON.parse(charsData); } catch (e) { charsData = []; }
+    }
 
     const body = {
         especificacion_id: parseInt(etId),
@@ -679,7 +1280,7 @@ function guardarFicha() {
     const url = fichaId ? ('/api/fichas/' + fichaId) : '/api/fichas/carga-masiva';
     const method = fichaId ? 'PUT' : 'POST';
 
-    fetch(url, {
+    fetchConTimeout(url, {
         method: method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -719,7 +1320,176 @@ function recopilarChecklist() {
 // Finalizar Ficha(s) Técnica(s)
 // ============================================================
 
+// ============================================================
+// Validación visual de campos antes de finalizar
+// Resalta con borde rojo los campos faltantes o incorrectos
+// ============================================================
+
+function limpiarErroresValidacion() {
+    // Quitar bordes rojos de todos los campos
+    document.querySelectorAll('.campo-invalido').forEach(el => {
+        el.classList.remove('campo-invalido');
+    });
+    // Quitar mensajes de error
+    document.querySelectorAll('.mensaje-error-campo').forEach(el => {
+        el.remove();
+    });
+}
+
+function marcarCampoInvalido(id, mensaje) {
+    const el = document.getElementById(id);
+    if (el) {
+        el.classList.add('campo-invalido');
+        // Agregar mensaje debajo del campo si no existe ya
+        const existeMsg = el.parentNode.querySelector('.mensaje-error-campo');
+        if (!existeMsg && mensaje) {
+            const msg = document.createElement('div');
+            msg.className = 'mensaje-error-campo';
+            msg.style.color = 'var(--red-700, #dc2626)';
+            msg.style.fontSize = '0.75rem';
+            msg.style.marginTop = '0.25rem';
+            msg.textContent = '⚠️ ' + mensaje;
+            el.parentNode.appendChild(msg);
+        }
+    }
+}
+
+function marcarSerieInvalida(index, mensaje) {
+    const inputs = document.querySelectorAll('.ft-serie-input');
+    const el = inputs[index];
+    if (el) {
+        el.classList.add('campo-invalido');
+        const existeMsg = el.parentNode.querySelector('.mensaje-error-campo');
+        if (!existeMsg && mensaje) {
+            const msg = document.createElement('div');
+            msg.className = 'mensaje-error-campo';
+            msg.style.color = 'var(--red-700, #dc2626)';
+            msg.style.fontSize = '0.75rem';
+            msg.style.marginTop = '0.25rem';
+            msg.textContent = '⚠️ ' + mensaje;
+            el.parentNode.appendChild(msg);
+        }
+    }
+}
+
+function validarCamposFinalizar() {
+    limpiarErroresValidacion();
+    let hayErrores = false;
+
+    // 1. Validar ET seleccionada
+    const etSel = document.getElementById('et-selector');
+    if (!etSel || !etSel.value) {
+        marcarCampoInvalido('et-selector', 'Seleccione una Especificación Técnica');
+        hayErrores = true;
+    }
+
+    // 2. Validar Ítem seleccionado
+    const itemSel = document.getElementById('item-selector');
+    if (!itemSel || !itemSel.value) {
+        marcarCampoInvalido('item-selector', 'Seleccione un Ítem (Bien)');
+        hayErrores = true;
+    }
+
+    // 3. Validar Marca
+    const marcaEl = document.getElementById('ft-marca');
+    const marca = marcaEl ? marcaEl.value.trim() : '';
+    if (!marca) {
+        marcarCampoInvalido('ft-marca', 'La marca es obligatoria');
+        hayErrores = true;
+    }
+
+    // 4. Validar Modelo
+    const modeloEl = document.getElementById('ft-modelo');
+    const modelo = modeloEl ? modeloEl.value.trim() : '';
+    if (!modelo) {
+        marcarCampoInvalido('ft-modelo', 'El modelo es obligatorio');
+        hayErrores = true;
+    }
+
+    // 5. Validar Serie(s)
+    const seriesInputs = document.querySelectorAll('.ft-serie-input');
+    let requiereSerie = true;
+    // Verificar si el tipo de bien requiere serie
+    const tipoBienId = itemSeleccionado ? itemSeleccionado.tipo_bien_id : null;
+    if (tipoBienId) {
+        // Asumir que requiere serie por defecto (el backend lo verifica también)
+        requiereSerie = true;
+    }
+
+    seriesInputs.forEach((inp, idx) => {
+        const val = inp.value.trim();
+        if (requiereSerie && !val) {
+            marcarSerieInvalida(idx, 'El número de serie es obligatorio');
+            hayErrores = true;
+        }
+    });
+
+    // 6. Validar Checklist completo
+    const checklistData = recopilarChecklist();
+    const casillasVacias = Object.keys(checklistData).filter(k => !checklistData[k]);
+    if (casillasVacias.length > 0) {
+        // Resaltar los checkboxes sin marcar
+        document.querySelectorAll('.check-item input[type="checkbox"]').forEach(cb => {
+            if (!cb.checked) {
+                cb.style.outline = '2px solid var(--red-700)';
+                cb.style.outlineOffset = '2px';
+            }
+        });
+        hayErrores = true;
+        // Mostrar toast específico
+        showToast('Debe marcar todas las casillas del checklist antes de finalizar', 'warning');
+    }
+
+    // 7. Validar Responsable (recomendado)
+    const responsableEl = document.getElementById('ft-responsable');
+    if (responsableEl && !responsableEl.value) {
+        marcarCampoInvalido('ft-responsable', 'Seleccione un responsable');
+        hayErrores = true;
+    }
+
+    // 8. Validar Proveedor (recomendado)
+    const proveedorEl = document.getElementById('ft-proveedor-id');
+    if (proveedorEl && !proveedorEl.value) {
+        marcarCampoInvalido('ft-proveedor-id', 'Seleccione un proveedor');
+        hayErrores = true;
+    }
+
+    return !hayErrores;
+}
+
+// Agregar listeners para limpiar errores cuando el usuario escribe
+document.addEventListener('DOMContentLoaded', function() {
+    const camposInput = ['ft-marca', 'ft-modelo', 'ft-serie', 'ft-responsable', 'ft-proveedor-id', 'et-selector', 'item-selector'];
+    camposInput.forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.addEventListener('input', function() {
+                el.classList.remove('campo-invalido');
+                const msg = el.parentNode.querySelector('.mensaje-error-campo');
+                if (msg) msg.remove();
+            });
+            el.addEventListener('change', function() {
+                el.classList.remove('campo-invalido');
+                const msg = el.parentNode.querySelector('.mensaje-error-campo');
+                if (msg) msg.remove();
+            });
+        }
+    });
+    // Limpiar outline de checkboxes al marcar
+    document.addEventListener('change', function(e) {
+        if (e.target.type === 'checkbox') {
+            e.target.style.outline = '';
+        }
+    });
+});
+
 async function finalizarFicha() {
+    // Validar campos antes de continuar
+    if (!validarCamposFinalizar()) {
+        showToast('Corrija los campos resaltados en rojo antes de finalizar', 'warning');
+        return;
+    }
+
     const etSel = document.getElementById('et-selector');
     const itemSel = document.getElementById('item-selector');
     const etId = etSel ? etSel.value : '';
@@ -758,9 +1528,12 @@ async function finalizarFicha() {
 
     const provIdEl = document.getElementById('ft-proveedor-id');
     const checklistData = recopilarChecklist();
-    const charsData = (recopilarCaracteristicasFT().length > 0) 
-        ? recopilarCaracteristicasFT() 
+    let charsData = (recopilarCaracteristicasFT().length > 0)
+        ? recopilarCaracteristicasFT()
         : (itemSeleccionado ? (itemSeleccionado.caracteristicas || []) : []);
+    if (typeof charsData === 'string') {
+        try { charsData = JSON.parse(charsData); } catch (e) { charsData = []; }
+    }
 
     const body = {
         especificacion_id: parseInt(etId),
@@ -857,7 +1630,7 @@ async function finalizarFicha() {
         return;
     }
 
-    fetch('/api/fichas/carga-masiva', {
+    fetchConTimeout('/api/fichas/carga-masiva', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
@@ -1067,18 +1840,26 @@ function buscarCaracteristicasWeb() {
     }
 
     showToast('⏳ Buscando especificaciones en la web...', 'info');
-    
+
     webSearchController = new AbortController();
 
     const q = new URLSearchParams({ marca, modelo });
-    fetch(`/api/catalogos/caracteristicas-web?${q.toString()}`, { signal: webSearchController.signal })
+    const url = `/api/catalogos/caracteristicas-web?${q.toString()}`;
+    console.info('[WebSearch] GET', url, { marca, modelo });
+
+    fetch(url, { signal: webSearchController.signal })
         .then(r => {
+            console.info('[WebSearch] HTTP', r.status, r.statusText);
             if (!r.ok) {
-                return r.text().then(t => { throw new Error(`HTTP ${r.status}: ${t || r.statusText}`); });
+                return r.text().then(t => {
+                    console.error('[WebSearch] Response body:', t);
+                    throw new Error(`HTTP ${r.status}: ${t || r.statusText}`);
+                });
             }
             return r.json();
         })
         .then(res => {
+            console.info('[WebSearch] JSON:', res);
             if (res.error) {
                 showToast(res.error, 'error');
                 return;
@@ -1090,7 +1871,13 @@ function buscarCaracteristicasWeb() {
                 return;
             }
 
-            renderCaracteristicasEditables(specs, {
+            // Agregar campo de origen a cada característica para badge visual
+            const specsConOrigen = specs.map(s => ({
+                ...s,
+                origen: res.fuente || 'WEB'
+            }));
+
+            renderCaracteristicasEditables(specsConOrigen, {
                 origen: res.fuente || 'WEB',
                 verificado: res.verificado || false,
                 mensaje: res.verificado ? 'Cargado del catálogo oficial verificado' : 'Sugerido desde la web — verificar contra el bien físico'
@@ -1098,6 +1885,7 @@ function buscarCaracteristicasWeb() {
             showToast(`Se cargaron ${specs.length} especificaciones.`, 'success');
         })
         .catch(err => {
+            console.error('[WebSearch] Error:', err);
             if (err.name === 'AbortError') {
                 showToast('Búsqueda cancelada.', 'info');
                 return;
@@ -1274,10 +2062,15 @@ function renderCaracteristicasEditables(chars, origenInfo) {
     validChars.forEach((c, idx) => {
         const nombre = (c.nombre || '').replace(/"/g, '&quot;');
         const valor = (c.valor || '').replace(/"/g, '&quot;');
+        // Badge de origen por característica (WEB, ET, OCR, MANUAL)
+        const origenBadge = c.origen
+            ? `<span class="char-origin-badge" title="Origen: ${c.origen}">🌐 ${c.origen}</span>`
+            : '';
         html += `
             <div class="char-edit-row" id="char-row-${idx}">
                 <input type="text" class="form-control char-edit-nombre" value="${nombre}" placeholder="Característica (ej: Procesador)">
                 <input type="text" class="form-control char-edit-valor" value="${valor}" placeholder="Especificación / Detalle">
+                ${origenBadge}
                 <div class="char-edit-actions">
                     <button type="button" class="btn-check-char" onclick="aprobarCaracteristicaFT(${idx})" title="Aprobar">✓</button>
                     <button type="button" class="btn-remove-char" onclick="this.closest('.char-edit-row').remove()" title="Eliminar característica">✕</button>
@@ -1458,6 +2251,135 @@ function renderizarCamposSeries(cant, requiereSerie = true) {
         `;
     }
 }
+
+// ============================================================
+// Comparación Visual: Especificación Técnica vs Bien Recibido
+// ============================================================
+
+function renderizarComparacionETvsBien() {
+    const container = document.getElementById('comparacion-tabla-container');
+    const pasoComparacion = document.getElementById('paso-comparacion');
+    if (!container || !pasoComparacion) return;
+
+    // Características de la ET (del ítem seleccionado)
+    let etChars = [];
+    if (itemSeleccionado && itemSeleccionado.caracteristicas) {
+        const raw = itemSeleccionado.caracteristicas;
+        etChars = typeof raw === 'string' ? JSON.parse(raw || '[]') : raw;
+    }
+
+    // Características del bien recibido (actuales en el formulario)
+    const bienChars = recopilarCaracteristicasFT();
+
+    // Si no hay nada que comparar, ocultar la sección
+    if (!etChars.length && !bienChars.length) {
+        pasoComparacion.style.display = 'none';
+        return;
+    }
+
+    pasoComparacion.style.display = 'block';
+
+    // Crear mapas por nombre (lowercase) para búsqueda rápida
+    const bienMap = {};
+    bienChars.forEach(c => { bienMap[c.nombre.toLowerCase()] = c.valor; });
+
+    const etMap = {};
+    etChars.forEach(c => { etMap[c.nombre.toLowerCase()] = c.valor || c.valor_sugerido || ''; });
+
+    // Unir todas las claves únicas
+    const todasLasClaves = new Set([...Object.keys(etMap), ...Object.keys(bienMap)]);
+
+    let html = `
+        <table class="table comparacion-tabla">
+            <thead>
+                <tr>
+                    <th style="width:50%;">📋 Especificación Técnica (ET)</th>
+                    <th style="width:50%;">📦 Bien Recibido (Editable)</th>
+                    <th style="width:auto; text-align:center;">Estado</th>
+                </tr>
+            </thead>
+            <tbody>
+    `;
+
+    todasLasClaves.forEach(clave => {
+        const etVal = etMap[clave] || '';
+        const bienVal = bienMap[clave] || '';
+        const nombreMostrar = clave.charAt(0).toUpperCase() + clave.slice(1);
+
+        let estado = '⚠️ Diferente';
+        let estadoClass = 'estado-diferente';
+        if (!etVal && bienVal) {
+            estado = '➕ Solo en bien';
+            estadoClass = 'estado-solo-bien';
+        } else if (etVal && !bienVal) {
+            estado = '➖ Falta en bien';
+            estadoClass = 'estado-falta';
+        } else if (etVal.toLowerCase().trim() === bienVal.toLowerCase().trim()) {
+            estado = '✅ Coincide';
+            estadoClass = 'estado-coincide';
+        }
+
+        html += `
+            <tr>
+                <td>${etVal || '<span class="text-muted">—</span>'}</td>
+                <td>
+                    <input type="text" class="form-control comp-valor-bien" 
+                           data-clave="${clave.replace(/"/g, '&quot;')}"
+                           value="${bienVal.replace(/"/g, '&quot;')}"
+                           placeholder="Editar valor...">
+                </td>
+                <td class="estado-cell ${estadoClass}" title="${estado}">${estado}</td>
+            </tr>
+        `;
+    });
+
+    html += `</tbody></table>`;
+    container.innerHTML = html;
+
+    // Agregar listeners para editar valores de comparación
+    document.querySelectorAll('.comp-valor-bien').forEach(input => {
+        input.addEventListener('change', (e) => {
+            const clave = e.target.dataset.clave;
+            const nuevoValor = e.target.value.trim();
+            actualizarCaracteristicaPorNombre(clave, nuevoValor);
+            setTimeout(() => renderizarComparacionETvsBien(), 100);
+        });
+    });
+}
+
+function actualizarCaracteristicaPorNombre(nombreBuscado, nuevoValor) {
+    if (!nuevoValor) return;
+    const rows = document.querySelectorAll('.char-edit-row');
+    let encontrado = false;
+    rows.forEach(row => {
+        const nombreInput = row.querySelector('.char-edit-nombre');
+        if (nombreInput && nombreInput.value.trim().toLowerCase() === nombreBuscado.toLowerCase()) {
+            const valorInput = row.querySelector('.char-edit-valor');
+            if (valorInput) valorInput.value = nuevoValor;
+            encontrado = true;
+        }
+    });
+    // Si no se encontró, agregarla como nueva fila
+    if (!encontrado) {
+        agregarFilaCaracteristica(nombreBuscado, nuevoValor);
+    }
+}
+
+// Llamar a la comparación después de OCR en el Paso 1
+const _procesarOCRPDFPaso1_original = window.procesarOCRPDFPaso1;
+window.procesarOCRPDFPaso1 = async function() {
+    const result = await _procesarOCRPDFPaso1_original.apply(this, arguments);
+    setTimeout(() => renderizarComparacionETvsBien(), 500);
+    return result;
+};
+
+// Llamar a la comparación después de OCR en el formulario normal (Paso 3)
+const _procesarOCRPDF_original = window.procesarOCRPDF;
+window.procesarOCRPDF = async function() {
+    const result = await _procesarOCRPDF_original.apply(this, arguments);
+    setTimeout(() => renderizarComparacionETvsBien(), 500);
+    return result;
+};
 
 
 

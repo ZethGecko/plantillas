@@ -65,11 +65,11 @@
                 </div>
                 <div class="form-group">
                     <label class="form-label">Marca</label>
-                    <input type="text" class="form-control editable-field" data-field="marca" value="{{ ft.marca or '-' }}" readonly>
+                    <input type="text" id="ft-marca" class="form-control editable-field" data-field="marca" value="{{ ft.marca or '-' }}" readonly>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Modelo</label>
-                    <input type="text" class="form-control editable-field" data-field="modelo" value="{{ ft.modelo or '-' }}" readonly>
+                    <input type="text" id="ft-modelo" class="form-control editable-field" data-field="modelo" value="{{ ft.modelo or '-' }}" readonly>
                 </div>
                 <div class="form-group">
                     <label class="form-label">Color</label>
@@ -101,24 +101,48 @@
     </div>
 
     <!-- Características Verificadas -->
-    <div class="card">
+    <div class="card" id="card-caracteristicas">
         <div class="card-header">
             <h3 class="card-title">⚙️ Características Técnicas Verificadas</h3>
         </div>
         <div class="card-body">
-            {% set chars = ft.caracteristicas_verificadas if ft.caracteristicas_verificadas is iterable and ft.caracteristicas_verificadas is not string else [] %}
-            {% if chars %}
-            <div class="char-list">
-                {% for c in chars %}
-                <div class="char-row">
-                    <span class="char-name">{{ c.nombre }}:</span>
-                    <span class="char-value">{{ c.valor or c.valor_sugerido or '-' }}</span>
+            <!-- Modo vista: solo lectura -->
+            <div id="caracteristicas-view-mode">
+                {% set chars = ft.caracteristicas_verificadas if ft.caracteristicas_verificadas is iterable and ft.caracteristicas_verificadas is not string else [] %}
+                {% if chars %}
+                <div class="char-list">
+                    {% for c in chars %}
+                    <div class="char-row">
+                        <span class="char-name">{{ c.nombre }}:</span>
+                        <span class="char-value">{{ c.valor or c.valor_sugerido or '-' }}</span>
+                    </div>
+                    {% endfor %}
                 </div>
-                {% endfor %}
+                {% else %}
+                <p class="text-muted text-sm">Sin características registradas</p>
+                {% endif %}
             </div>
-            {% else %}
-            <p class="text-muted text-sm">Sin características registradas</p>
-            {% endif %}
+
+            <!-- Modo edición: contenedor editable con botones -->
+            <div id="caracteristicas-edit-mode" class="hidden">
+                <div class="alert alert-info" style="margin-bottom:0.75rem;">
+                    ℹ️ Las características de la <strong>Especificación Técnica</strong> aparecen a continuación. Use <strong>✖</strong> para eliminar un campo si es necesario. Use <strong>🔍 Buscar en web</strong> para agregar especificaciones del fabricante.
+                </div>
+                <div id="ft-caracteristicas-list">
+                    <p class="text-muted text-sm">Seleccione un ítem para cargar las características.</p>
+                </div>
+                <div style="margin-top:0.75rem; display:flex; gap:0.5rem; flex-wrap:wrap;">
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="agregarCaracteristicaFT()">
+                        ➕ Agregar característica
+                    </button>
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="buscarCaracteristicasWeb()">
+                        🔍 Buscar en web
+                    </button>
+                    <button type="button" class="btn btn-sm btn-success" onclick="guardarComoPlantilla()">
+                        💾 Guardar como plantilla
+                    </button>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -401,6 +425,19 @@ function activarEdicion() {
         fechaField.type = 'date';
     }
 
+    // Cambiar características de vista a edición
+    const charsView = document.getElementById('caracteristicas-view-mode');
+    const charsEdit = document.getElementById('caracteristicas-edit-mode');
+    if (charsView) charsView.classList.add('hidden');
+    if (charsEdit) charsEdit.classList.remove('hidden');
+
+    // Renderizar características editables si existe la función
+    if (typeof renderCaracteristicasEditables === 'function') {
+        const rawChars = window.FT_CHARACTERISTICS;
+        const chars = _safeJson(rawChars, []);
+        renderCaracteristicasEditables(chars);
+    }
+
     // Ocultar vista, mostrar contenedor dinámico del formulario
     document.getElementById('checklist-view-mode').classList.add('hidden');
     document.getElementById('checklist-edit-mode').classList.remove('hidden');
@@ -423,6 +460,11 @@ function activarEdicion() {
 }
 
 function cancelarEdicion() {
+    // Restaurar modo vista de características
+    const charsView = document.getElementById('caracteristicas-view-mode');
+    const charsEdit = document.getElementById('caracteristicas-edit-mode');
+    if (charsView) charsView.classList.remove('hidden');
+    if (charsEdit) charsEdit.classList.add('hidden');
     window.location.reload();
 }
 
@@ -445,6 +487,11 @@ async function guardarCambios() {
     const fechaField = document.querySelector('.fecha-display');
     if (fechaField) {
         data.fecha_adquisicion = fechaField.value.trim() || null;
+    }
+
+    // Características editables desde el contenedor del formulario
+    if (typeof recopilarCaracteristicasFT === 'function') {
+        data.caracteristicas_verificadas = recopilarCaracteristicasFT();
     }
 
     // Checklist: si estamos en modo edición usar recopilarChecklist(),

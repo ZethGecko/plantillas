@@ -17,3 +17,10 @@ virtualenv/
 instance/
 *.sqlite
 *.db
+
+# Archivos de prueba y documentos (no subir al repo)
+tests/
+*.pdf
+
+# Datos de OCR temporales
+services/tessdata/

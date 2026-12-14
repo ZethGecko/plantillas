@@ -377,6 +377,15 @@ def listar_items(id):
         """,
         (id,)
     )
+
+    # Normalizar JSONB que puede venir como string en algunas versiones de psycopg2
+    for item in items:
+        if isinstance(item.get('caracteristicas'), str):
+            try:
+                item['caracteristicas'] = json.loads(item['caracteristicas'])
+            except Exception:
+                item['caracteristicas'] = []
+
     return jsonify(items)
 
 

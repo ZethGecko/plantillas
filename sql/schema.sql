@@ -204,7 +204,7 @@ CREATE TABLE IF NOT EXISTS fichas_tecnicas (
     marca                 VARCHAR(100),
     modelo                VARCHAR(100),
     color                 VARCHAR(50),
-    numero_serie          VARCHAR(100) NOT NULL,
+    numero_serie          VARCHAR(100) DEFAULT '',
     estado_fisico         VARCHAR(30)
                               CHECK (estado_fisico IN ('NUEVO', 'BUENO', 'REGULAR', 'MALO')),
     observaciones         TEXT,

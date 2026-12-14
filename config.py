@@ -1,18 +1,21 @@
 import os
 
 class Config:
-    """Configuración central del Sistema OGTI."""
+    """Configuración central del Sistema OGTI.
 
+    Todas las credenciales se leen de variables de entorno (.env).
+    Los valores por defecto son para desarrollo con las credenciales por defecto del sistema.
+    """
+    
+    # Si NO estás usando dotenv, estos son los valores por defecto del sistema
     SECRET_KEY = os.environ.get('SECRET_KEY', 'ogti-san-roman-juliaca-2026-dev')
-
-    # PostgreSQL
-    # Para conexión TCP con password: DB_HOST=localhost DB_PASSWORD=ogti2026
-    # Para conexión por socket (peer): DB_HOST=/var/run/postgresql DB_PASSWORD=
+    
+    # PostgreSQL - Credenciales por defecto del sistema OGTI
     DB_HOST = os.environ.get('DB_HOST', 'localhost')
     DB_PORT = os.environ.get('DB_PORT', '5432')
     DB_NAME = os.environ.get('DB_NAME', 'sistema_ogti')
-    DB_USER = os.environ.get('DB_USER', 'fulanito')
-    DB_PASSWORD = os.environ.get('DB_PASSWORD', 'ogti2026')
+    DB_USER = os.environ.get('DB_USER', 'fulanito')  # Usuario por defecto del sistema
+    DB_PASSWORD = os.environ.get('DB_PASSWORD', 'ogti2026')  # Contraseña por defecto del sistema
 
     # Rutas de plantillas .docx oficiales
     BASE_DIR = os.path.abspath(os.path.dirname(__file__))

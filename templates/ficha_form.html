@@ -40,6 +40,46 @@
         </div>
     </div>
 
+    <!-- Paso 1.5: Opción alternativa — Crear Ficha Técnica desde PDF (OCR) sin ET previa -->
+    <div class="card" id="paso-ocr-alternativo" style="display:block;">
+        <div class="card-header">
+            <h3 class="card-title">📄 Opción Alternativa: Crear Ficha Técnica desde PDF (OCR)</h3>
+            <span class="badge badge-warning">Sin Especificación Técnica previa</span>
+        </div>
+        <div class="card-body">
+            <div class="alert alert-info">
+                ℹ️ Si ya tiene el documento físico (carta de levantamiento, guía de remisión,
+                orden de compra), suba el PDF y el sistema leerá los datos automáticamente
+                mediante OCR. Se creará la Especificación Técnica implícitamente si no existe.
+            </div>
+
+            <!-- OCR: Cargar PDF para crear ficha automáticamente -->
+            <div class="form-group full-width" id="ocr-upload-group-paso1" style="margin-bottom:1rem;">
+                <label class="form-label" style="font-weight:700; font-size:0.95rem; display:flex; align-items:center; gap:0.5rem;">
+                    📄 Procesar PDF con OCR
+                </label>
+                <div style="display:flex; gap:0.75rem; align-items:center; flex-wrap:wrap;">
+                    <input type="file" id="ocr-pdf-file-paso1" accept=".pdf" style="flex:1; min-width:200px;">
+                    <button type="button" class="btn btn-primary" id="btn-ocr-procesar-paso1" onclick="procesarOCRPDFPaso1()">
+                        🔍 Procesar OCR
+                    </button>
+                    <button type="button" class="btn btn-success" id="btn-ocr-crear-paso1" onclick="crearFichaDesdeOCRPaso1()" style="display:none;">
+                        ✅ Crear Ficha desde PDF
+                    </button>
+                    <span id="ocr-status-paso1" class="form-help" style="font-size:0.82rem;"></span>
+                </div>
+                <div id="ocr-resultado-paso1" class="alert alert-info" style="display:none; margin-top:0.75rem; padding:0.75rem; font-size:0.85rem;"></div>
+                <div id="ocr-acciones-paso1" style="margin-top:0.75rem; display:none;">
+                    <p class="text-sm text-muted" style="margin-bottom:0.5rem;"><strong>Datos detectados:</strong></p>
+                    <div id="ocr-datos-detectados-paso1" style="font-size:0.82rem; color:var(--text-color);"></div>
+                    <div style="margin-top:0.75rem;">
+                        <p class="text-sm text-muted"><strong>Nota:</strong> Revise y corrija los campos antes de crear la ficha. El OCR puede tener errores en documentos escaneados.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Paso 2: Datos heredados (automáticos) -->
     <div class="card hidden" id="paso-datos-heredados">
         <div class="card-header">
@@ -77,6 +117,7 @@
             <span class="badge badge-warning">Ingreso Manual</span>
         </div>
         <div class="card-body">
+
             <div class="form-grid">
                 <div class="form-group">
                     <label class="form-label">Marca <span class="req">*</span></label>
@@ -209,6 +250,24 @@
         </div>
     </div>
 
+    <!-- Comparación Visual: Especificación Técnica vs Bien Recibido -->
+    <div class="card hidden" id="paso-comparacion">
+        <div class="card-header">
+            <h3 class="card-title">🔄 Comparación: Especificación Técnica vs Bien Recibido</h3>
+            <span class="badge badge-info">Solo informativo</span>
+        </div>
+        <div class="card-body">
+            <div class="alert alert-info">
+                ℹ️ Esta tabla compara las características que especifica la ET con las que tiene el bien recibido.
+                Úsala para verificar que todo coincida antes de finalizar. Puedes editar los valores del bien
+                directamente en la columna derecha.
+            </div>
+            <div id="comparacion-tabla-container">
+                <!-- Se llenará con JavaScript -->
+            </div>
+        </div>
+    </div>
+
     <!-- Paso 3.5: Datos de adquisición -->
     <div class="card hidden" id="paso-adquisicion">
         <div class="card-header">
@@ -336,6 +395,13 @@
 <script src="{{ url_for('static', filename='js/ficha.js') }}?v={{ range(1, 100000) | random }}"></script>
 <script>
     window.FICHA_EXISTENTE = {{ ficha | tojson | safe if ficha else 'null' }};
+    
+    // Si estamos editando una ficha existente, ocultar la opción OCR (solo es para crear desde 0)
+    if (window.FICHA_EXISTENTE && window.FICHA_EXISTENTE.id) {
+        const ocrAlt = document.getElementById('paso-ocr-alternativo');
+        if (ocrAlt) ocrAlt.style.display = 'none';
+    }
+    
     if (typeof cargarETsFinalizadas === 'function') {
         cargarETsFinalizadas();
     }

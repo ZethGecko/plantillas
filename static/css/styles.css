@@ -313,6 +313,13 @@ h1, h2, h3, h4 {
   border-color: var(--blue-500);
   box-shadow: 0 0 0 3px rgba(0,86,145,0.12);
 }
+.form-control.campo-invalido {
+  border-color: var(--red-700, #dc2626) !important;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.15) !important;
+}
+.select.campo-invalido, select.campo-invalido {
+  border-color: var(--red-700, #dc2626) !important;
+}
 .form-control:disabled, .form-control[readonly] {
   background: var(--gray-100);
   color: var(--gray-500);
@@ -1013,6 +1020,58 @@ select.form-control { cursor: pointer; }
 .badge-ok { background: var(--green-50, #e8f6ee); color: var(--green-700, #1a7f4b); border: 1px solid var(--green-200, #b7e3c9); }
 .badge-warn { background: #fff6e6; color: #8a5a00; border: 1px solid #ffe0a3; }
 .mt-2 { margin-top: 0.5rem !important; }
+
+/* Badge de origen de característica (WEB, ET, OCR, MANUAL) */
+.char-origin-badge {
+  display: inline-block;
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 0.15rem 0.4rem;
+  border-radius: 4px;
+  margin-left: 0.5rem;
+  vertical-align: middle;
+  background: var(--info-bg, #e0f2fe);
+  color: var(--info-text, #0369a1);
+  border: 1px solid var(--info-border, #bae6fd);
+  white-space: nowrap;
+}
+.char-origin-badge.origen-web { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+.char-origin-badge.origen-ocr { background: #e0e7ff; color: #4338ca; border-color: #a5b4fc; }
+.char-origin-badge.origen-et { background: #d1fae5; color: #065f46; border-color: #6ee7b7; }
+.char-origin-badge.origen-manual { background: #f3f4f6; color: #374151; border-color: #d1d5db; }
+
+/* Tabla de comparación: Especificación Técnica vs Bien Recibido */
+.comparacion-tabla {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.85rem;
+  margin-top: 0.75rem;
+}
+.comparacion-tabla th {
+  background: var(--gray-100, #f3f4f6);
+  color: var(--gray-800, #374151);
+  text-align: left;
+  padding: 0.75rem;
+  border-bottom: 2px solid var(--gray-300, #d1d5db);
+  font-weight: 700;
+}
+.comparacion-tabla td {
+  padding: 0.6rem;
+  border-bottom: 1px solid var(--gray-200, #e5e7eb);
+  vertical-align: middle;
+}
+.comparacion-tabla tr:hover {
+  background: var(--gray-50, #f9fafb);
+}
+.estado-coincide { color: var(--green-700, #1a7f4b); font-weight: 700; }
+.estado-diferente { color: var(--yellow-700, #8a5a00); font-weight: 700; }
+.estado-solo-bien { color: var(--blue-700, #1d4ed8); font-weight: 700; }
+.estado-falta { color: var(--red-700, #b91c1c); font-weight: 700; }
+.comp-valor-bien {
+  width: 100%;
+  font-size: 0.85rem;
+  padding: 0.4rem;
+}
 
 /* ============================================================
    Toast Notification System

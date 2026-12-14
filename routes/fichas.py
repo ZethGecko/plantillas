@@ -6,6 +6,9 @@ numeración atómica, carga masiva y descarga de documento oficial.
 import json
 import io
 import zipfile
+import os
+import tempfile
+import importlib.util
 from datetime import datetime
 from flask import Blueprint, request, jsonify, render_template, session, send_file
 from psycopg2 import IntegrityError
@@ -15,6 +18,16 @@ from services.docx_service import generar_ficha_tecnica
 from routes.auth import login_required, rol_required
 from config import Config
 import psycopg2.extras
+
+# Cargar ocr_service directamente para evitar importar services.__init__
+# (que requiere psycopg2 no disponible en este entorno)
+_ocr_spec = importlib.util.spec_from_file_location(
+    'ocr_service',
+    os.path.join(os.path.dirname(__file__), '..', 'services', 'ocr_service.py')
+)
+_ocr_mod = importlib.util.module_from_spec(_ocr_spec)
+_ocr_spec.loader.exec_module(_ocr_mod)
+procesar_pdf_ocr = _ocr_mod.procesar_pdf_ocr
 
 fichas_bp = Blueprint('fichas', __name__)
 
@@ -222,6 +235,15 @@ def obtener_ficha(id):
     )
     if not ft:
         return jsonify({'error': 'Ficha Técnica no encontrada'}), 404
+
+    # Normalizar JSONB que puede venir como string en algunas versiones de psycopg2
+    for campo in ['caracteristicas_verificadas', 'checklist', 'caracteristicas_especificadas']:
+        if isinstance(ft.get(campo), str):
+            try:
+                ft[campo] = json.loads(ft[campo])
+            except Exception:
+                ft[campo] = [] if campo != 'checklist' else {}
+
     return jsonify(dict(ft))
 
 
@@ -442,6 +464,384 @@ def validar_serie():
     return jsonify({'disponible': True, 'mensaje': 'Número de serie disponible'})
 
 
+# Constantes para validación de subida OCR
+OCR_MAX_TAMANIO_MB = 15
+OCR_TIPOS_PERMITIDOS = {'application/pdf'}
+
+
+@fichas_bp.route('/api/fichas/ocr-procesar', methods=['POST'])
+@login_required
+def ocr_procesar_pdf():
+    """
+    Recibe un archivo PDF, ejecuta OCR y devuelve los campos
+    extraídos para autocompletar la Ficha Técnica.
+
+    Form-data: file (archivo PDF)
+    Retorna JSON con los datos extraídos (sin texto_ocr crudo para ahorrar ancho de banda).
+    """
+    if 'file' not in request.files:
+        return jsonify({'error': 'No se envió ningún archivo'}), 400
+
+    file = request.files['file']
+    if not file or file.filename == '':
+        return jsonify({'error': 'Nombre de archivo vacío'}), 400
+
+    # Validar extensión
+    if not file.filename.lower().endswith('.pdf'):
+        return jsonify({'error': 'El archivo debe ser un PDF'}), 400
+
+    # Validar MIME type (contenido real, no solo extensión)
+    mime_type = file.mimetype or ''
+    if mime_type not in OCR_TIPOS_PERMITIDOS:
+        return jsonify({
+            'error': f'Tipo de archivo no permitido: {mime_type}. Se requiere un PDF válido.'
+        }), 400
+
+    # Validar tamaño máximo (leer el stream para calcular)
+    file.seek(0, os.SEEK_END)
+    tamano_bytes = file.tell()
+    file.seek(0)
+    tamano_mb = tamano_bytes / (1024 * 1024)
+    if tamano_mb > OCR_MAX_TAMANIO_MB:
+        return jsonify({
+            'error': f'Archivo demasiado grande ({tamano_mb:.1f} MB). Máximo permitido: {OCR_MAX_TAMANIO_MB} MB.'
+        }), 413
+
+    # Guardar temporalmente y procesar con OCR
+    tmpdir = tempfile.mkdtemp(prefix='ocr_upload_')
+    try:
+        ruta_pdf = os.path.join(tmpdir, file.filename)
+        file.save(ruta_pdf)
+
+        resultado = procesar_pdf_ocr(ruta_pdf)
+
+        if not resultado['exito']:
+            return jsonify({
+                'error': resultado['mensaje'],
+                'paginas_procesadas': resultado['paginas_procesadas']
+            }), 422
+
+        # Respuesta SIN texto_ocr crudo (ahorra ancho de banda; el frontend no lo necesita)
+        datos_respuesta = resultado['datos']
+
+        # Validar RUC contra BD de proveedores si se extrajo uno
+        ruc_extraido = datos_respuesta.get('proveedor_ruc', '').strip()
+        if ruc_extraido:
+            prov = query(
+                "SELECT id, ruc, razon_social FROM proveedores WHERE ruc = %s AND activo = TRUE LIMIT 1",
+                (ruc_extraido,),
+                fetchone=True
+            )
+            if prov:
+                datos_respuesta['proveedor_id'] = prov['id']
+                datos_respuesta['proveedor_razon_oficial'] = prov['razon_social']
+
+        return jsonify({
+            'exito': True,
+            'mensaje': resultado['mensaje'],
+            'paginas_procesadas': resultado['paginas_procesadas'],
+            'datos': datos_respuesta
+        })
+
+    except Exception as e:
+        return jsonify({'error': f'Error procesando el PDF: {str(e)}'}), 500
+    finally:
+        # Limpiar archivo temporal
+        try:
+            for nombre in os.listdir(tmpdir):
+                os.remove(os.path.join(tmpdir, nombre))
+            os.rmdir(tmpdir)
+        except Exception:
+            pass
+
+
+@fichas_bp.route('/api/fichas/crear-desde-ocr', methods=['POST'])
+@login_required
+def crear_ficha_desde_ocr():
+    """
+    Crea una Ficha Técnica directamente desde un PDF mediante OCR,
+    sin necesidad de crear una Especificación Técnica previamente.
+
+    Flujo:
+      1. Procesa el PDF con OCR y extrae campos clave.
+      2. Busca si ya existe una ET con el número de pedido y año fiscal extraídos.
+      3. Si NO existe, crea una ET implícita (estado FINALIZADA) con los datos extraídos.
+      4. Si la ET no tiene ítems, crea un ítem genérico asociado.
+      5. Crea la Ficha Técnica vinculada a esa ET.
+
+    Form-data: file (archivo PDF)
+    Retorna JSON con la ficha creada y la ET usada/creada.
+    """
+    if 'file' not in request.files:
+        return jsonify({'error': 'No se envió ningún archivo'}), 400
+
+    file = request.files['file']
+    if not file or file.filename == '':
+        return jsonify({'error': 'Nombre de archivo vacío'}), 400
+
+    if not file.filename.lower().endswith('.pdf'):
+        return jsonify({'error': 'El archivo debe ser un PDF'}), 400
+
+    # Validar MIME type
+    mime_type = file.mimetype or ''
+    if mime_type not in OCR_TIPOS_PERMITIDOS:
+        return jsonify({
+            'error': f'Tipo de archivo no permitido: {mime_type}. Se requiere un PDF válido.'
+        }), 400
+
+    # Validar tamaño máximo
+    file.seek(0, os.SEEK_END)
+    tamano_bytes = file.tell()
+    file.seek(0)
+    tamano_mb = tamano_bytes / (1024 * 1024)
+    if tamano_mb > OCR_MAX_TAMANIO_MB:
+        return jsonify({
+            'error': f'Archivo demasiado grande ({tamano_mb:.1f} MB). Máximo permitido: {OCR_MAX_TAMANIO_MB} MB.'
+        }), 413
+
+    tmpdir = tempfile.mkdtemp(prefix='ocr_crear_')
+    try:
+        ruta_pdf = os.path.join(tmpdir, file.filename)
+        file.save(ruta_pdf)
+
+        resultado_ocr = procesar_pdf_ocr(ruta_pdf)
+        if not resultado_ocr['exito']:
+            return jsonify({
+                'error': resultado_ocr['mensaje'],
+                'paginas_procesadas': resultado_ocr['paginas_procesadas']
+            }), 422
+
+        datos = resultado_ocr['datos']
+
+        # --- Extraer número de pedido y año fiscal ---
+        numero_pedido = (datos.get('orden_compra') or '').strip()
+        anio_fiscal = datetime.now().year
+        if numero_pedido and '-' in numero_pedido:
+            partes = numero_pedido.split('-')
+            if len(partes) == 2 and partes[1].isdigit():
+                anio_fiscal = int(partes[1])
+                numero_pedido = partes[0]
+
+        # Si no hay número de pedido, usar un valor por defecto basado en timestamp
+        if not numero_pedido:
+            numero_pedido = f"OCR{datetime.now().strftime('%Y%m%d%H%M')}"
+
+        # --- Buscar ET existente ---
+        et_existente = query(
+            """
+            SELECT id, numero_pedido, anio_fiscal, estado, denominacion_adquisicion,
+                   proveedor_id, centro_costo_id
+            FROM especificaciones_tecnicas
+            WHERE numero_pedido = %s AND anio_fiscal = %s
+            """,
+            (numero_pedido, anio_fiscal),
+            fetchone=True
+        )
+
+        et_id = None
+        et_creada = False
+
+        if et_existente:
+            et_id = et_existente['id']
+            # Si la ET está finalizada, reabrirla para poder asociar fichas
+            if et_existente['estado'] == 'FINALIZADA':
+                execute(
+                    "UPDATE especificaciones_tecnicas SET estado = 'BORRADOR', finalizado_por = NULL, fecha_finalizacion = NULL WHERE id = %s",
+                    (et_id,)
+                )
+        else:
+            # Crear ET implícita desde los datos OCR
+            denominacion = (datos.get('proveedor_razon') or datos.get('marca') or 'Bien').strip()
+            if len(denominacion) > 200:
+                denominacion = denominacion[:200]
+
+            # Buscar proveedor por RUC
+            proveedor_id = None
+            ruc = (datos.get('proveedor_ruc') or '').strip()
+            if ruc:
+                prov = query(
+                    "SELECT id FROM proveedores WHERE ruc = %s AND activo = TRUE LIMIT 1",
+                    (ruc,),
+                    fetchone=True
+                )
+                if prov:
+                    proveedor_id = prov['id']
+
+            res_et = execute(
+                """
+                INSERT INTO especificaciones_tecnicas
+                    (numero_pedido, fecha_pedido, denominacion_adquisicion,
+                     proveedor_id, anio_fiscal, estado, origen, creado_por)
+                VALUES (%s, %s, %s, %s, %s, 'FINALIZADA', 'REFERENCIA_EXTERNA', %s)
+                RETURNING id
+                """,
+                (
+                    numero_pedido,
+                    datetime.now().date(),
+                    denominacion,
+                    proveedor_id,
+                    anio_fiscal,
+                    session['usuario_id'],
+                ),
+                returning=True
+            )
+            et_id = res_et['id']
+            et_creada = True
+
+        # --- Verificar/crear ítem en la ET ---
+        items_existentes = query(
+            "SELECT id FROM items_especificacion WHERE especificacion_id = %s LIMIT 1",
+            (et_id,),
+            fetchone=True
+        )
+
+        item_id = None
+        if not items_existentes:
+            # Obtener o crear un tipo de bien genérico para ítems sin tipo específico
+            tipo_bien = query(
+                "SELECT id FROM tipos_bien WHERE activo = TRUE LIMIT 1",
+                fetchone=True
+            )
+            tipo_bien_id = None
+            if not tipo_bien:
+                # Crear tipo genérico "Bien General"
+                res_tb = execute(
+                    """
+                    INSERT INTO tipos_bien (nombre, caracteristicas_tipicas, activo)
+                    VALUES ('Bien General', '[]'::jsonb, TRUE)
+                    RETURNING id
+                    """,
+                    returning=True
+                )
+                tipo_bien_id = res_tb['id']
+            else:
+                tipo_bien_id = tipo_bien['id']
+
+            # Crear ítem genérico
+            descripcion_item = (datos.get('marca') or 'Bien') + ' ' + (datos.get('modelo') or '')
+            descripcion_item = descripcion_item.strip() or 'Bien recibido'
+
+            res_item = execute(
+                """
+                INSERT INTO items_especificacion
+                    (especificacion_id, tipo_bien_id, descripcion, cantidad,
+                     unidad_medida, clasificador, caracteristicas)
+                VALUES (%s, %s, %s, 1, 'UNIDAD', NULL, '[]'::jsonb)
+                RETURNING id
+                """,
+                (et_id, tipo_bien_id, descripcion_item),
+                returning=True
+            )
+            item_id = res_item['id']
+        else:
+            item_id = items_existentes['id']
+
+        # --- Crear la Ficha Técnica ---
+        numero_serie = normalizar_serie(datos.get('numero_serie') or '')
+        if not numero_serie:
+            numero_serie = f"S/N-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+
+        # Verificar que el número de serie no esté duplicado
+        serie_duplicada = query(
+            "SELECT id FROM fichas_tecnicas WHERE numero_serie = %s",
+            (numero_serie,),
+            fetchone=True
+        )
+        if serie_duplicada:
+            return jsonify({
+                'error': f'El número de serie "{numero_serie}" ya está registrado en otra ficha',
+                'numero_serie': numero_serie,
+                'et_id': et_id,
+                'item_id': item_id
+            }), 409
+
+        # Preparar características verificadas desde OCR
+        caracteristicas_ocr = datos.get('caracteristicas', [])
+        if isinstance(caracteristicas_ocr, str):
+            try:
+                caracteristicas_ocr = json.loads(caracteristicas_ocr)
+            except Exception:
+                caracteristicas_ocr = []
+
+        resultado_ft = execute(
+            """
+            INSERT INTO fichas_tecnicas
+                (anio, especificacion_id, item_id,
+                 marca, modelo, color, numero_serie, estado_fisico,
+                 observaciones, carta_levantamiento, guia_remision,
+                 proveedor_ruc, proveedor_razon, proveedor_direccion,
+                 proveedor_telefono, proveedor_correo,
+                 responsable_id,
+                 orden_compra, costo, fecha_adquisicion, garantia,
+                 caracteristicas_verificadas, checklist,
+                 creado_por, estado)
+            VALUES (%s, %s, %s,
+                    %s, %s, %s, %s, %s,
+                    %s, %s, %s,
+                    %s, %s, %s, %s, %s,
+                    %s,
+                    %s, %s, %s, %s,
+                    %s::jsonb, %s::jsonb,
+                    %s, 'BORRADOR')
+            RETURNING id, numero_serie, estado
+            """,
+            (
+                anio_fiscal, et_id, item_id,
+                datos.get('marca') or '',
+                datos.get('modelo') or '',
+                datos.get('color') or '',
+                numero_serie,
+                'NUEVO',
+                datos.get('observaciones') or 'Creada automáticamente desde PDF mediante OCR.',
+                datos.get('carta_levantamiento') or '',
+                datos.get('guia_remision') or '',
+                datos.get('proveedor_ruc') or None,
+                datos.get('proveedor_razon') or None,
+                datos.get('proveedor_direccion') or None,
+                datos.get('proveedor_telefono') or None,
+                datos.get('proveedor_correo') or None,
+                None,  # responsable_id
+                datos.get('orden_compra') or numero_pedido,
+                datos.get('costo') or None,
+                None,  # fecha_adquisicion
+                datos.get('garantia') or None,
+                json.dumps(caracteristicas_ocr),
+                json.dumps({}),
+                session['usuario_id'],
+            ),
+            returning=True
+        )
+
+        # Actualizar catálogo de modelos
+        try:
+            _actualizar_catalogo_modelo(datos.get('marca'), datos.get('modelo'), caracteristicas_ocr)
+        except Exception:
+            pass
+
+        return jsonify({
+            'exito': True,
+            'mensaje': f'Ficha Técnica creada desde PDF (OCR) — ET {"encontrada" if not et_creada else "creada implícitamente"}',
+            'ficha_id': resultado_ft['id'],
+            'et_id': et_id,
+            'et_creada': et_creada,
+            'numero_serie': resultado_ft['numero_serie'],
+            'datos_ocr': datos,
+            'redirect_url': f'/fichas/{resultado_ft["id"]}/editar'
+        })
+
+    except IntegrityError as e:
+        return jsonify({'error': f'Error de integridad: {str(e)}'}), 409
+    except Exception as e:
+        return jsonify({'error': f'Error creando ficha desde OCR: {str(e)}'}), 500
+    finally:
+        try:
+            for nombre in os.listdir(tmpdir):
+                os.remove(os.path.join(tmpdir, nombre))
+            os.rmdir(tmpdir)
+        except Exception:
+            pass
+
+
 @fichas_bp.route('/api/fichas', methods=['POST'])
 @login_required
 def crear_ficha():
@@ -482,7 +882,7 @@ def crear_ficha():
 
     # Normalizar número de serie (puede ser vacío si el bien no lo tiene)
     serie_raw = data.get('numero_serie', '').strip()
-    serie_normalizada = normalizar_serie(serie_raw) if serie_raw else None
+    serie_normalizada = normalizar_serie(serie_raw) if serie_raw else ''
 
     # Año actual para la ficha
     anio_actual = datetime.now().year
@@ -836,18 +1236,21 @@ def reabrir_ficha(id):
 @login_required
 def carga_masiva():
     """
-    Carga masiva de Fichas Técnicas para un mismo ítem de una ET.
+    Carga masiva de Fichas Técnicas.
+    Permite crear múltiples fichas para uno o varios ítems de una ET.
+    Cada serie en la lista puede tener su propio item_id (opcional; si no se
+    proporciona, se usa el item_id general).
     Transacción todo-o-nada: si un número de serie falla, se rechaza
     todo el lote y se informa exactamente cuál serie es el problema.
     """
     data = request.get_json()
 
     especificacion_id = data.get('especificacion_id')
-    item_id = data.get('item_id')
-    series = data.get('series', [])  # Lista de dicts con {numero_serie, marca, modelo, ...}
+    item_id_general = data.get('item_id')
+    series = data.get('series', [])  # Lista de dicts con {numero_serie, marca, modelo, ..., item_id (opcional)}
 
-    if not especificacion_id or not item_id or not series:
-        return jsonify({'error': 'Faltan datos obligatorios'}), 400
+    if not especificacion_id or not series:
+        return jsonify({'error': 'Faltan datos obligatorios: especificacion_id y series'}), 400
 
     # Verificar ET finalizada
     et = query(
@@ -864,39 +1267,62 @@ def carga_masiva():
     if not et:
         return jsonify({'error': 'ET no encontrada o está anulada'}), 400
 
-    item = query(
-        "SELECT * FROM items_especificacion WHERE id = %s AND especificacion_id = %s",
-        (item_id, especificacion_id),
-        fetchone=True
-    )
-    if not item:
-        return jsonify({'error': 'Ítem no encontrado en la ET'}), 400
+    # Si se proporcionó item_id general, verificar que pertenezca a la ET
+    if item_id_general:
+        item_general = query(
+            "SELECT * FROM items_especificacion WHERE id = %s AND especificacion_id = %s",
+            (item_id_general, especificacion_id),
+            fetchone=True
+        )
+        if not item_general:
+            return jsonify({'error': 'Ítem general no encontrado en la ET'}), 400
 
     anio_actual = datetime.now().year
 
-    # Obtener si el tipo de bien exige número de serie
-    tb = query(
-        """
-        SELECT tb.requiere_serie
-        FROM items_especificacion ie
-        LEFT JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
-        WHERE ie.id = %s
-        """,
-        (item_id,),
-        fetchone=True
-    )
-    requiere_serie = tb['requiere_serie'] if (tb and 'requiere_serie' in tb) else True
-
     # Normalizar y validar series antes de la transacción
     series_normalizadas = []
+    items_cache = {}
     for i, s in enumerate(series):
         raw_serie = s.get('numero_serie', '')
-        serie_norm = normalizar_serie(raw_serie) if raw_serie else None
+        serie_norm = normalizar_serie(raw_serie) if raw_serie else ''
+        series_normalizadas.append(serie_norm)
+
+        # Determinar item_id para esta serie (individual o general)
+        sid = s.get('item_id') or item_id_general
+        if not sid:
+            return jsonify({
+                'error': f'Fila {i + 1}: Falta item_id (especifique un ítem para esta serie)'
+            }), 400
+
+        # Validar que el ítem pertenezca a la ET (usar caché para evitar consultas repetidas)
+        if sid not in items_cache:
+            itm = query(
+                "SELECT * FROM items_especificacion WHERE id = %s AND especificacion_id = %s",
+                (sid, especificacion_id),
+                fetchone=True
+            )
+            if not itm:
+                return jsonify({
+                    'error': f'Fila {i + 1}: Ítem {sid} no encontrado en la ET'
+                }), 400
+            items_cache[sid] = itm
+
+        # Verificar si el tipo de bien exige número de serie
+        tb = query(
+            """
+            SELECT tb.requiere_serie
+            FROM items_especificacion ie
+            LEFT JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
+            WHERE ie.id = %s
+            """,
+            (sid,),
+            fetchone=True
+        )
+        requiere_serie = tb['requiere_serie'] if (tb and 'requiere_serie' in tb) else True
         if requiere_serie and not serie_norm:
             return jsonify({
                 'error': f'Fila {i + 1}: El número de serie es obligatorio para este tipo de bien'
             }), 400
-        series_normalizadas.append(serie_norm)
 
     # Verificar duplicados entre series con valor dentro del lote
     series_con_valor = [s for s in series_normalizadas if s]
@@ -915,6 +1341,7 @@ def carga_masiva():
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             for i, s in enumerate(series):
                 serie_norm = series_normalizadas[i]
+                sid = s.get('item_id') or item_id_general
                 estado_inicial = 'FINALIZADA' if finalizar_lote else 'BORRADOR'
                 correlativo_num = None
 
@@ -961,7 +1388,7 @@ def carga_masiva():
                         RETURNING id, numero_serie, numero_correlativo
                         """,
                         (
-                            anio_actual, especificacion_id, item_id,
+                            anio_actual, especificacion_id, sid,
                             (s.get('marca') or data.get('marca') or '').strip(),
                             (s.get('modelo') or data.get('modelo') or '').strip(),
                             (s.get('color') or data.get('color') or '').strip(),
@@ -980,7 +1407,7 @@ def carga_masiva():
                             s.get('costo') or data.get('costo') or None,
                             s.get('fecha_adquisicion') or data.get('fecha_adquisicion') or None,
                             s.get('garantia') or data.get('garantia') or None,
-                            json.dumps(s.get('caracteristicas_verificadas') or data.get('caracteristicas_verificadas') or item.get('caracteristicas', [])),
+                            json.dumps(s.get('caracteristicas_verificadas') or data.get('caracteristicas_verificadas') or items_cache.get(sid, {}).get('caracteristicas', [])),
                             json.dumps(s.get('checklist') or data.get('checklist', {})),
                             session['usuario_id'],
                             estado_inicial,
