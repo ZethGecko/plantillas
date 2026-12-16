@@ -17,7 +17,6 @@ import re
 import subprocess
 import tempfile
 import logging
-from config import Config
 
 logger = logging.getLogger(__name__)
 

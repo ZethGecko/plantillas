@@ -68,6 +68,194 @@ def _actualizar_catalogo_modelo(marca, modelo, caracteristicas):
         print(f"Error actualizando catalogo_modelos: {e}")
 
 
+# ============================================================
+# Helpers para reducir duplicación de código
+# ============================================================
+
+def validar_archivo_pdf(request):
+    """
+    Valida que se haya enviado un archivo PDF válido.
+    Retorna (archivo, None) si todo está bien, o (None, (respuesta_json, codigo_http)) si hay error.
+    """
+    if 'file' not in request.files:
+        return None, (jsonify({'error': 'No se envió ningún archivo'}), 400)
+
+    file = request.files['file']
+    if not file or file.filename == '':
+        return None, (jsonify({'error': 'Nombre de archivo vacío'}), 400)
+
+    if not file.filename.lower().endswith('.pdf'):
+        return None, (jsonify({'error': 'El archivo debe ser un PDF'}), 400)
+
+    # Validar MIME type (contenido real, no solo extensión)
+    mime_type = file.mimetype or ''
+    if mime_type not in OCR_TIPOS_PERMITIDOS:
+        return None, (jsonify({
+            'error': f'Tipo de archivo no permitido: {mime_type}. Se requiere un PDF válido.'
+        }), 400)
+
+    # Validar tamaño máximo (leer el stream para calcular)
+    file.seek(0, os.SEEK_END)
+    tamano_bytes = file.tell()
+    file.seek(0)
+    tamano_mb = tamano_bytes / (1024 * 1024)
+    if tamano_mb > OCR_MAX_TAMANIO_MB:
+        return None, (jsonify({
+            'error': f'Archivo demasiado grande ({tamano_mb:.1f} MB). Máximo permitido: {OCR_MAX_TAMANIO_MB} MB.'
+        }), 413)
+
+    return file, None
+
+
+def existe_serie(serie):
+    """Verifica si un número de serie ya existe en fichas_tecnicas."""
+    existente = query(
+        "SELECT id FROM fichas_tecnicas WHERE numero_serie = %s",
+        (serie,),
+        fetchone=True
+    )
+    return existente is not None
+
+
+def obtener_et_valida(especificacion_id):
+    """Obtiene una ET válida (no anulada) por su ID."""
+    et = query(
+        """
+        SELECT et.*, p.ruc, p.razon_social, p.direccion AS prov_dir,
+               p.telefono AS prov_tel, p.correo AS prov_correo
+        FROM especificaciones_tecnicas et
+        LEFT JOIN proveedores p ON et.proveedor_id = p.id
+        WHERE et.id = %s AND et.estado != 'ANULADA'
+        """,
+        (especificacion_id,),
+        fetchone=True
+    )
+    return et
+
+
+def obtener_item_valido(item_id, especificacion_id):
+    """Obtiene un ítem válido que pertenece a una ET específica."""
+    item = query(
+        "SELECT * FROM items_especificacion WHERE id = %s AND especificacion_id = %s",
+        (item_id, especificacion_id),
+        fetchone=True
+    )
+    return item
+
+
+def obtener_ficha_detalle(id):
+    """
+    Obtiene el detalle completo de una Ficha Técnica con todos los JOINs.
+    Usado por obtener_ficha, pagina_editar y pagina_ver.
+    """
+    ft = query(
+        """
+        SELECT ft.*,
+               ie.descripcion AS bien_descripcion,
+               ie.caracteristicas AS caracteristicas_especificadas,
+               tb.nombre AS tipo_bien_nombre,
+               tb.requiere_serie,
+               et.numero_pedido, et.fecha_pedido, et.centro_costo,
+               et.anio_fiscal, et.finalidad_publica,
+               et.denominacion_adquisicion,
+               r.nombre AS responsable_nombre, r.cargo AS responsable_cargo,
+               r.telefono AS responsable_telefono, r.direccion AS responsable_direccion,
+               r.correo AS responsable_correo,
+               d.nombre AS dependencia_nombre, d.edificio AS edificio_nombre,
+               u.nombre_completo AS creado_por_nombre,
+               uf.nombre_completo AS finalizado_por_nombre
+        FROM fichas_tecnicas ft
+        JOIN items_especificacion ie ON ft.item_id = ie.id
+        LEFT JOIN tipos_bien tb ON ie.tipo_bien_id = tb.id
+        JOIN especificaciones_tecnicas et ON ft.especificacion_id = et.id
+        LEFT JOIN responsables r ON ft.responsable_id = r.id
+        LEFT JOIN dependencias d ON r.dependencia_id = d.id
+        LEFT JOIN usuarios u ON ft.creado_por = u.id
+        LEFT JOIN usuarios uf ON ft.finalizado_por = uf.id
+        WHERE ft.id = %s
+        """,
+        (id,),
+        fetchone=True
+    )
+    if not ft:
+        return None
+
+    # Normalizar JSONB que puede venir como string
+    for campo in ['caracteristicas_verificadas', 'checklist', 'caracteristicas_especificadas']:
+        if isinstance(ft.get(campo), str):
+            try:
+                ft[campo] = json.loads(ft[campo])
+            except Exception:
+                ft[campo] = [] if campo != 'checklist' else {}
+
+    return dict(ft)
+
+
+def insertar_ficha(cur, anio, especificacion_id, item_id, datos, estado='BORRADOR',
+                   numero_correlativo=None, finalizado_por=None, fecha_finalizacion=None):
+    """
+    Inserta una Ficha Técnica en la base de datos usando un cursor existente.
+    `datos` es un dict con los campos de la ficha.
+    Retorna el resultado de RETURNING.
+    """
+    serie_normalizada = datos.get('numero_serie') or ''
+    if serie_normalizada:
+        serie_normalizada = normalizar_serie(serie_normalizada)
+
+    return cur.execute(
+        """
+        INSERT INTO fichas_tecnicas
+            (anio, especificacion_id, item_id,
+             marca, modelo, color, numero_serie, estado_fisico,
+             observaciones, carta_levantamiento, guia_remision,
+             proveedor_ruc, proveedor_razon, proveedor_direccion,
+             proveedor_telefono, proveedor_correo,
+             responsable_id,
+             orden_compra, costo, fecha_adquisicion, garantia,
+             caracteristicas_verificadas, checklist,
+             creado_por, estado, numero_correlativo, finalizado_por, fecha_finalizacion)
+        VALUES (%s, %s, %s,
+                %s, %s, %s, %s, %s,
+                %s, %s, %s,
+                %s, %s, %s, %s, %s,
+                %s,
+                %s, %s, %s, %s,
+                %s::jsonb, %s::jsonb,
+                %s, %s, %s, %s, %s)
+        RETURNING id, numero_serie, estado
+        """,
+        (
+            anio, especificacion_id, item_id,
+            datos.get('marca') or '',
+            datos.get('modelo') or '',
+            datos.get('color') or '',
+            serie_normalizada,
+            datos.get('estado_fisico') or 'NUEVO',
+            datos.get('observaciones') or '',
+            datos.get('carta_levantamiento') or '',
+            datos.get('guia_remision') or '',
+            datos.get('proveedor_ruc') or None,
+            datos.get('proveedor_razon') or None,
+            datos.get('proveedor_direccion') or None,
+            datos.get('proveedor_telefono') or None,
+            datos.get('proveedor_correo') or None,
+            datos.get('responsable_id'),
+            datos.get('orden_compra') or None,
+            datos.get('costo') or None,
+            datos.get('fecha_adquisicion') or None,
+            datos.get('garantia') or None,
+            json.dumps(datos.get('caracteristicas_verificadas', [])),
+            json.dumps(datos.get('checklist', {})),
+            datos.get('creado_por'),
+            estado,
+            numero_correlativo,
+            finalizado_por,
+            fecha_finalizacion
+        ),
+        returning=True
+    )
+
+
 
 @fichas_bp.route('/api/fichas/contador', methods=['GET', 'POST'])
 @login_required
@@ -479,33 +667,9 @@ def ocr_procesar_pdf():
     Form-data: file (archivo PDF)
     Retorna JSON con los datos extraídos (sin texto_ocr crudo para ahorrar ancho de banda).
     """
-    if 'file' not in request.files:
-        return jsonify({'error': 'No se envió ningún archivo'}), 400
-
-    file = request.files['file']
-    if not file or file.filename == '':
-        return jsonify({'error': 'Nombre de archivo vacío'}), 400
-
-    # Validar extensión
-    if not file.filename.lower().endswith('.pdf'):
-        return jsonify({'error': 'El archivo debe ser un PDF'}), 400
-
-    # Validar MIME type (contenido real, no solo extensión)
-    mime_type = file.mimetype or ''
-    if mime_type not in OCR_TIPOS_PERMITIDOS:
-        return jsonify({
-            'error': f'Tipo de archivo no permitido: {mime_type}. Se requiere un PDF válido.'
-        }), 400
-
-    # Validar tamaño máximo (leer el stream para calcular)
-    file.seek(0, os.SEEK_END)
-    tamano_bytes = file.tell()
-    file.seek(0)
-    tamano_mb = tamano_bytes / (1024 * 1024)
-    if tamano_mb > OCR_MAX_TAMANIO_MB:
-        return jsonify({
-            'error': f'Archivo demasiado grande ({tamano_mb:.1f} MB). Máximo permitido: {OCR_MAX_TAMANIO_MB} MB.'
-        }), 413
+    file, error_resp = validar_archivo_pdf(request)
+    if error_resp:
+        return error_resp
 
     # Guardar temporalmente y procesar con OCR
     tmpdir = tempfile.mkdtemp(prefix='ocr_upload_')
@@ -572,32 +736,9 @@ def crear_ficha_desde_ocr():
     Form-data: file (archivo PDF)
     Retorna JSON con la ficha creada y la ET usada/creada.
     """
-    if 'file' not in request.files:
-        return jsonify({'error': 'No se envió ningún archivo'}), 400
-
-    file = request.files['file']
-    if not file or file.filename == '':
-        return jsonify({'error': 'Nombre de archivo vacío'}), 400
-
-    if not file.filename.lower().endswith('.pdf'):
-        return jsonify({'error': 'El archivo debe ser un PDF'}), 400
-
-    # Validar MIME type
-    mime_type = file.mimetype or ''
-    if mime_type not in OCR_TIPOS_PERMITIDOS:
-        return jsonify({
-            'error': f'Tipo de archivo no permitido: {mime_type}. Se requiere un PDF válido.'
-        }), 400
-
-    # Validar tamaño máximo
-    file.seek(0, os.SEEK_END)
-    tamano_bytes = file.tell()
-    file.seek(0)
-    tamano_mb = tamano_bytes / (1024 * 1024)
-    if tamano_mb > OCR_MAX_TAMANIO_MB:
-        return jsonify({
-            'error': f'Archivo demasiado grande ({tamano_mb:.1f} MB). Máximo permitido: {OCR_MAX_TAMANIO_MB} MB.'
-        }), 413
+    file, error_resp = validar_archivo_pdf(request)
+    if error_resp:
+        return error_resp
 
     tmpdir = tempfile.mkdtemp(prefix='ocr_crear_')
     try:

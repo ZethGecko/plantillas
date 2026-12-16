@@ -320,6 +320,42 @@ h1, h2, h3, h4 {
 .select.campo-invalido, select.campo-invalido {
   border-color: var(--red-700, #dc2626) !important;
 }
+
+/* Advertencia de campo faltante al editar */
+.alerta-campos-faltantes {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-md);
+  margin-bottom: 1rem;
+  font-size: 0.875rem;
+}
+.alerta-campos-faltantes .alerta-titulo {
+  font-weight: 700;
+  margin-bottom: 0.5rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.alerta-campos-faltantes ul {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+.alerta-campos-faltantes li {
+  margin-bottom: 0.3rem;
+}
+.badge-campo-requerido {
+  display: inline-block;
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 0.15rem 0.4rem;
+  border-radius: 4px;
+  background: var(--red-100, #fee2e2);
+  color: var(--red-700, #dc2626);
+  margin-left: 0.5rem;
+  white-space: nowrap;
+}
 .form-control:disabled, .form-control[readonly] {
   background: var(--gray-100);
   color: var(--gray-500);

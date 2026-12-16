@@ -191,6 +191,7 @@ function cargarItemsET() {
             if (window.FICHA_EXISTENTE && window.FICHA_EXISTENTE.item_id) {
                 itemSel.value = String(window.FICHA_EXISTENTE.item_id);
                 cargarDatosItem();
+                setTimeout(() => validarCamposRequeridosAlEditar(), 300);
             } else if (items.length > 0) {
                 itemSel.value = String(items[0].id);
                 cargarDatosItem();
@@ -318,6 +319,8 @@ function cargarDatosItem() {
             if (itemSeleccionado && itemSeleccionado.tipo_bien_id) {
                 actualizarFormatoSerie(itemSeleccionado.tipo_bien_id);
             }
+
+            setTimeout(() => validarCamposRequeridosAlEditar(), 300);
         });
 }
 
@@ -442,6 +445,10 @@ function aplicarDatosFicha(ft) {
         window.__checklistData = checklist;
     }
     generarChecklistDinamico(chars);
+
+    // Validar campos requeridos al editar (útil para fichas creadas por OCR
+    // donde el modelo u otros campos pueden no haberse extraído correctamente)
+    setTimeout(() => validarCamposRequeridosAlEditar(), 300);
 
     const btnGuardar = document.getElementById('btn-guardar-ft');
     if (btnGuardar) btnGuardar.textContent = '🔄 Actualizar Borrador';
@@ -1483,6 +1490,168 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 });
 
+// ============================================================
+// Validación de campos requeridos al EDITAR una ficha
+// Resalta visualmente qué falta (especialmente útil para
+// fichas creadas por OCR donde el modelo u otros campos
+// pueden no haberse extraído correctamente).
+// ============================================================
+
+function limpiarAdvertenciasCamposFaltantes() {
+    document.querySelectorAll('.campo-faltante-alerta').forEach(el => {
+        el.classList.remove('campo-faltante-alerta');
+    });
+    document.querySelectorAll('.mensaje-campo-faltante').forEach(el => {
+        el.remove();
+    });
+    const alertaExistente = document.getElementById('alerta-campos-faltantes-resumen');
+    if (alertaExistente) alertaExistente.remove();
+}
+
+function marcarCampoFaltante(id, mensaje) {
+    const el = document.getElementById(id);
+    if (el) {
+        el.classList.add('campo-faltante-alerta');
+        const existeMsg = el.parentNode.querySelector('.mensaje-campo-faltante');
+        if (!existeMsg && mensaje) {
+            const msg = document.createElement('div');
+            msg.className = 'mensaje-campo-faltante';
+            msg.style.color = 'var(--red-700, #dc2626)';
+            msg.style.fontSize = '0.75rem';
+            msg.style.marginTop = '0.25rem';
+            msg.textContent = '⚠️ ' + mensaje;
+            el.parentNode.appendChild(msg);
+        }
+    }
+}
+
+function mostrarResumenCamposFaltantes(camposFaltantes) {
+    // Remover alerta previa
+    const previa = document.getElementById('alerta-campos-faltantes-resumen');
+    if (previa) previa.remove();
+
+    if (!camposFaltantes || camposFaltantes.length === 0) return;
+
+    const contenedor = document.getElementById('paso-datos-manuales');
+    if (!contenedor) return;
+
+    const alerta = document.createElement('div');
+    alerta.id = 'alerta-campos-faltantes-resumen';
+    alerta.className = 'alerta-campos-faltantes';
+
+    let itemsHtml = '';
+    camposFaltantes.forEach(c => {
+        itemsHtml += `<li>${c}</li>`;
+    });
+
+    alerta.innerHTML = `
+        <div class="alerta-titulo">⚠️ Campos requeridos faltantes</div>
+        <ul>${itemsHtml}</ul>
+        <p style="margin-top:0.5rem; font-size:0.8rem; color:#dc2626;">
+            Complete estos campos antes de finalizar la ficha.
+        </p>
+    `;
+
+    // Insertar al inicio del contenido del paso de datos manuales
+    const cardBody = contenedor.querySelector('.card-body');
+    if (cardBody) {
+        cardBody.insertBefore(alerta, cardBody.firstChild);
+    }
+
+    showToast(`Faltan ${camposFaltantes.length} campo(s) requerido(s). Revise los campos resaltados en rojo.`, 'warning', 8000);
+}
+
+function validarCamposRequeridosAlEditar() {
+    limpiarAdvertenciasCamposFaltantes();
+
+    const camposFaltantes = [];
+
+    // 1. Marca (siempre obligatoria)
+    const marcaEl = document.getElementById('ft-marca');
+    const marca = marcaEl ? marcaEl.value.trim() : '';
+    if (!marca) {
+        camposFaltantes.push('Marca');
+        marcarCampoFaltante('ft-marca', 'La marca es obligatoria');
+    }
+
+    // 2. Modelo (siempre obligatorio)
+    const modeloEl = document.getElementById('ft-modelo');
+    const modelo = modeloEl ? modeloEl.value.trim() : '';
+    if (!modelo) {
+        camposFaltantes.push('Modelo');
+        marcarCampoFaltante('ft-modelo', 'El modelo es obligatorio');
+    }
+
+    // 3. Número de serie (si el tipo de bien lo requiere)
+    let requiereSerie = true;
+    if (itemSeleccionado && itemSeleccionado.tipo_bien_id) {
+        // Asumir que requiere serie por defecto; el backend lo valida finalmente
+        requiereSerie = true;
+    }
+
+    const serieInputs = document.querySelectorAll('.ft-serie-input');
+    let seriesVacias = 0;
+    seriesInputs.forEach((inp, idx) => {
+        const val = inp.value.trim();
+        if (requiereSerie && !val) {
+            seriesVacias++;
+            inp.classList.add('campo-faltante-alerta');
+            const existeMsg = inp.parentNode.querySelector('.mensaje-campo-faltante');
+            if (!existeMsg) {
+                const msg = document.createElement('div');
+                msg.className = 'mensaje-campo-faltante';
+                msg.style.color = 'var(--red-700, #dc2626)';
+                msg.style.fontSize = '0.75rem';
+                msg.style.marginTop = '0.25rem';
+                msg.textContent = '⚠️ Número de serie obligatorio';
+                inp.parentNode.appendChild(msg);
+            }
+        }
+    });
+    if (seriesVacias > 0) {
+        camposFaltantes.push(`Número de serie (${seriesVacias} unidad(es))`);
+    }
+
+    // 4. Checklist completo
+    const checklistData = recopilarChecklist();
+    const casillasVacias = Object.keys(checklistData).filter(k => !checklistData[k]);
+    if (casillasVacias.length > 0) {
+        camposFaltantes.push(`Checklist: ${casillasVacias} casilla(s) sin marcar`);
+        document.querySelectorAll('.check-item input[type="checkbox"]').forEach(cb => {
+            if (!cb.checked) {
+                cb.style.outline = '2px solid var(--red-700)';
+                cb.style.outlineOffset = '2px';
+            }
+        });
+    }
+
+    // Mostrar resumen si hay faltantes
+    if (camposFaltantes.length > 0) {
+        mostrarResumenCamposFaltantes(camposFaltantes);
+        return camposFaltantes;
+    }
+
+    return [];
+}
+
+// Limpiar advertencias cuando el usuario escribe en un campo
+document.addEventListener('input', function(e) {
+    const id = e.target.id;
+    if (id && (id.startsWith('ft-') || id === 'et-selector' || id === 'item-selector')) {
+        const el = e.target;
+        el.classList.remove('campo-faltante-alerta');
+        const msg = el.parentNode.querySelector('.mensaje-campo-faltante');
+        if (msg) msg.remove();
+    }
+});
+
+// Limpiar outline de checkboxes al marcar
+document.addEventListener('change', function(e) {
+    if (e.target.type === 'checkbox') {
+        e.target.style.outline = '';
+    }
+});
+
 async function finalizarFicha() {
     // Validar campos antes de continuar
     if (!validarCamposFinalizar()) {
@@ -2370,6 +2539,7 @@ const _procesarOCRPDFPaso1_original = window.procesarOCRPDFPaso1;
 window.procesarOCRPDFPaso1 = async function() {
     const result = await _procesarOCRPDFPaso1_original.apply(this, arguments);
     setTimeout(() => renderizarComparacionETvsBien(), 500);
+    setTimeout(() => validarCamposRequeridosAlEditar(), 800);
     return result;
 };
 
@@ -2378,6 +2548,7 @@ const _procesarOCRPDF_original = window.procesarOCRPDF;
 window.procesarOCRPDF = async function() {
     const result = await _procesarOCRPDF_original.apply(this, arguments);
     setTimeout(() => renderizarComparacionETvsBien(), 500);
+    setTimeout(() => validarCamposRequeridosAlEditar(), 800);
     return result;
 };
 

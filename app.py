@@ -27,19 +27,18 @@ def create_app():
     # Clave secreta para sesiones
     app.secret_key = Config.SECRET_KEY
 
-    # ============================================================
     # RUTA DE LOGIN PARA TESTING: generar y devolver token CSRF
-    # ============================================================
     @app.route('/api/auth/login-test-csrf', methods=['POST'])
     def login_test_csrf():
         """Endpoint de testing: devuelve el token CSRF generado en sesión."""
-        if 'csrf_token' not in session:
-            session['csrf_token'] = os.environ.get('SECRET_KEY', 'ogti-san-roman-juliaca-2026-dev')[:32]
-        return jsonify({'csrf_token': session['csrf_token']})
+        if app.debug:
+            if 'csrf_token' not in session:
+                session['csrf_token'] = os.environ.get('SECRET_KEY', 'ogti-san-roman-juliaca-2026-dev')[:32]
+            return jsonify({'csrf_token': session['csrf_token']})
+        return jsonify({'error': 'Endpoint no disponible en producción'}), 404
 
-    # ============================================================
     # RUTA DE LOGIN REAL (comentada para testing)
-    # ============================================================
+    
     # @app.route('/api/auth/login', methods=['POST'])
     # def login():
     #     """Autenticación de usuario."""

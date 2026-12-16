@@ -215,7 +215,6 @@ def crear_tipo_bien():
     if not nombre:
         return jsonify({'error': 'El nombre del tipo de bien es obligatorio'}), 400
 
-    import json
     caracteristicas = data.get('caracteristicas_tipicas', [])
     requiere_serie = bool(data.get('requiere_serie', True))
 
